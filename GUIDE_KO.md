@@ -1,4 +1,30 @@
-# TrustChain -- 사용자 가이드
+# TrustChain — 사용자 가이드
+
+## 3.3.0 · 서명된 결과 확인하기
+
+Python 3.10 이상의 새 가상 환경에서 실행하세요. 이 예제는 기록을 메모리에 저장합니다.
+
+```bash
+python -m pip install "trustchain==3.3.0"
+```
+
+```python
+from trustchain import TrustChain, TrustChainConfig, build_receipt, verify_receipt
+
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+answer = tc.sign("pack", {"units": 24})
+key = tc.export_public_key()
+receipt = build_receipt(answer, key)
+print(verify_receipt(receipt, expected_public_key_b64=key).valid)
+```
+
+예상 출력은 `True`입니다. 실제 데이터를 주고받을 때는 신뢰할 수 있는 별도 경로로 발신자의 공개 키를 확보하세요. 서명으로 서명된 데이터의 무결성을 확인할 수 있습니다. 계산이 올바른지는 별도로 확인하세요.
+
+[두 프로세스를 사용하는 예제](docs/wiki/Getting-Started.md) · [API](docs/wiki/API-Reference.md) · [FAQ](docs/wiki/FAQ.md)
+
+---
+
+## 이전 버전 가이드 · 3.0.0
 
 ## TrustChain이란?
 
@@ -36,12 +62,12 @@ pip install trustchain
 추가 기능:
 
 ```bash
-uv pip install trustchain[integrations]  # LangChain + MCP
-uv pip install trustchain[ai]            # OpenAI + Anthropic + LangChain
-uv pip install trustchain[mcp]           # MCP 서버만
-uv pip install trustchain[redis]         # 분산 논스 저장소
-uv pip install trustchain[fastapi]       # FastAPI 미들웨어
-uv pip install trustchain[all]           # 위에 나열한 항목 전체
+uv pip install "trustchain[integrations]"  # LangChain + MCP
+uv pip install "trustchain[ai]"            # OpenAI + Anthropic + LangChain
+uv pip install "trustchain[mcp]"           # MCP 서버만
+uv pip install "trustchain[redis]"         # 분산 논스 저장소
+uv pip install "trustchain[fastapi]"       # FastAPI 미들웨어
+uv pip install "trustchain[all]"           # 위에 나열한 항목 전체
 ```
 
 ---
@@ -51,10 +77,10 @@ uv pip install trustchain[all]           # 위에 나열한 항목 전체
 ### 기본 사용법
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
 # TrustChain 인스턴스 생성
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # 함수를 서명된 도구로 등록
 @tc.tool("weather")
@@ -150,22 +176,22 @@ AI가 다단계 작업을 수행할 때:
 ### 사용법
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # 단계 1: 검색 (부모 없음)
-step1 = tc._signer.sign("search", {"query": "balance", "results": [100, 200]})
+step1 = tc.sign("search", {"query": "balance", "results": [100, 200]})
 
 # 단계 2: 분석 (단계 1 참조)
-step2 = tc._signer.sign(
+step2 = tc.sign(
     "analyze", 
     {"summary": "total=300"},
     parent_signature=step1.signature
 )
 
 # 단계 3: 보고서 (단계 2 참조)
-step3 = tc._signer.sign(
+step3 = tc.sign(
     "report",
     {"text": "Balance is 300"},
     parent_signature=step2.signature

@@ -1,155 +1,86 @@
-# Getting Started
+# Getting started
 
-This guide will help you get TrustChain up and running in 5 minutes.
+Here one Python process issues a receipt. A second process checks it without the original signing key, database or agent. The example uses synthetic data in a new directory.
 
-## Installation
+## 1. Install
 
-```bash
-pip install trustchain
-```
-
-With optional integrations:
+Use Python 3.10+ on macOS or Linux.
 
 ```bash
-pip install trustchain[integrations]  # LangChain + MCP
-pip install trustchain[ai]            # OpenAI + Anthropic + LangChain
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "trustchain==3.3.0"
+python -m pip check
 ```
 
-## Basic Usage
+## 2. Sign the result
 
-### 1. Create a TrustChain Instance
+Save this as `issue.py`. It writes one receipt and prints only the **public** key.
 
 ```python
-from trustchain import TrustChain
+from trustchain import TrustChain, TrustChainConfig, build_receipt
 
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+
+@tc.tool("pack")
+def pack(boxes: int, size: int) -> dict:
+    return {"units": boxes * size}
+
+answer = pack(3, 8)
+key = tc.export_public_key()
+build_receipt(answer, key).save("packing.tcreceipt")
+print(key)
 ```
 
-### 2. Register a Tool
+## 3. Verify in another process
 
-Use the `@tc.tool()` decorator to make any function a signed tool:
+Save this as `review.py`. Treat the expected key as a separate input. For this local exercise you control both files. Across a real trust boundary, the reviewer must obtain the pin through a trusted channel independent of the submitted receipt.
 
 ```python
-@tc.tool("calculator")
-def add(a: int, b: int) -> int:
-    """Add two numbers."""
-    return a + b
+from pathlib import Path
+from trustchain import verify_receipt
+
+pin = Path("producer.pub").read_text().strip()
+if not pin:
+    raise SystemExit("Missing trusted public key")
+
+report = verify_receipt("packing.tcreceipt", expected_public_key_b64=pin)
+if not report.valid:
+    raise SystemExit(report.errors)
+print(report.valid, report.signature_ok)
 ```
 
-### 3. Call the Tool
-
-When you call the function, you get a `SignedResponse`:
-
-```python
-result = add(2, 3)
-
-print(result.data)       # 5 (the actual result)
-print(result.signature)  # Base64-encoded Ed25519 signature
-print(result.nonce)      # Unique ID for replay protection
-print(result.timestamp)  # Unix timestamp
-```
-
-### 4. Verify the Response
-
-```python
-is_valid = tc.verify(result)
-print(is_valid)  # True
-```
-
-## SignedResponse Fields
-
-| Field | Description |
-|-------|-------------|
-| `data` | The actual function return value |
-| `signature` | Ed25519 signature in Base64 |
-| `signature_id` | Unique signature identifier |
-| `nonce` | UUID for replay protection |
-| `timestamp` | Unix timestamp of creation |
-| `tool_id` | Identifier of the tool |
-| `parent_signature` | Reference to previous operation (Chain of Trust) |
-
-## Configuration
-
-```python
-from trustchain import TrustChain, TrustChainConfig
-
-config = TrustChainConfig(
-    algorithm="ed25519",
-    enable_nonce=True,
-    enable_cache=True,
-    cache_ttl=3600,
-    key_file="keys.json",  # Persistent keys
-)
-
-tc = TrustChain(config)
-```
-
-## Key Management
-
-```python
-# Save keys for later use
-tc.save_keys()
-
-# Rotate to new keys
-new_key = tc.rotate_keys()
-
-# Export public key for external verification
-public_key = tc.export_public_key()
-```
-
-## Portable Receipts
-
-Use `.tcreceipt` when a signed fact must leave your process and be verified by
-another team, customer, auditor, or browser.
-
-```python
-from trustchain import build_receipt
-
-signed = tc.sign("calculator", {"result": 5})
-receipt = build_receipt(
-    signed,
-    tc.export_public_key(),
-    key_id=tc.get_key_id(),
-)
-receipt.save("calculator_result.tcreceipt")
-
-assert receipt.verify(expected_public_key_b64=tc.export_public_key()).valid
-```
-
-CLI:
+## 4. Run both programs
 
 ```bash
-tc receipt show calculator_result.tcreceipt
-tc receipt verify calculator_result.tcreceipt --pin BASE64_PUBLIC_KEY
+python issue.py > producer.pub
+python review.py
+pin="$(cat producer.pub)"
+test -n "$pin" && tc receipt verify packing.tcreceipt --pin "$pin" --json
 ```
 
-## Standards Export
+Expect `True True`. The CLI should report `"valid": true` and `"signature_ok": true`. The identity and witness fields are `null` because this receipt contains neither. Verify it again with `python review.py`. The check is repeatable.
 
-The native `.tcreceipt` remains the source of truth. Export it for standards
-ecosystems when needed:
+Run `issue.py` again only if you intend to create a new key and replace the sample receipt. To keep historical receipts, retain the corresponding **public** keys separately.
 
-```bash
-tc standards export calculator_result.tcreceipt --format scitt -o result.air.json
-tc standards export calculator_result.tcreceipt --format w3c-vc -o result.vc.json
-tc standards export calculator_result.tcreceipt --format intoto -o result.intoto.json
+## 5. Try a negative check
+
+Run this in the same directory. It changes a copy in memory, leaving the saved receipt intact.
+
+```python
+import json
+from pathlib import Path
+from trustchain import verify_receipt
+
+pin = Path("producer.pub").read_text().strip()
+if not pin:
+    raise SystemExit("Missing trusted public key")
+copy = json.loads(Path("packing.tcreceipt").read_text())
+copy["envelope"]["data"]["units"] = 25
+result = verify_receipt(copy, expected_public_key_b64=pin)
+print(result.valid, result.signature_ok)  # False False
 ```
 
-## Chain Anchoring
+For a live response, `tc.verify(answer)` also checks freshness and consumes the nonce by default. A second attempt can raise `NonceReplayError`. Use the receipt workflow above for repeatable review.
 
-Store a chain-head checkpoint outside `.trustchain/` so later rewrites are
-detectable:
-
-```bash
-tc anchor export -d .trustchain -o chain.anchor.json
-tc anchor verify chain.anchor.json -d .trustchain
-```
-
-## Next Steps
-
-- [API Reference](API-Reference) - Full API documentation
-- [Examples](Examples) - Ready-to-use code examples
-- [Architecture](Architecture) - Technical deep dive
-- [Receipt Spec](../RECEIPTS.md) - `.tcreceipt` format
-- [Standards & Positioning](../STANDARDS.md) - SCITT / W3C VC / in-toto
-- [Tool PKI](../TOOL_PKI.md) - Tool certificates and code hash integrity
-- [Compliance Evidence](../COMPLIANCE.md) - audit/compliance evidence kit
+[Try a different signer](Examples.md) · [API reference](API-Reference.md) · [Storage and keys](Architecture.md) · [Troubleshooting](FAQ.md)

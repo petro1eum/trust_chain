@@ -1,82 +1,88 @@
-# TrustChain — быстрый старт (один экран)
+# TrustChain за один пример
 
-> **TrustChain** is **SSL for AI**: every agent, subagent, tool, skill and data artifact carries a verifiable X.509 certificate chain anchored in a public CA. Combined with a **git-like context layer**, it lets you checkpoint, branch, and roll back agent actions — so AI mistakes become undoable, and trust becomes provable offline.
+Один процесс подписывает результат инструмента. Другой проверяет его без доступа к исходному приложению и закрытому ключу. Нужны Python 3.10 или новее и пустой каталог. База данных, учётная запись и ключ модели для примера не требуются.
 
-Полная модель контекста и откатов: [docs/TRUSTCHAIN_CONTEXT_LAYER.md](docs/TRUSTCHAIN_CONTEXT_LAYER.md). Сравнение с Git: [docs/TRUSTCHAIN_VS_GIT.md](docs/TRUSTCHAIN_VS_GIT.md).
-Портативные квитанции: [docs/RECEIPTS.md](docs/RECEIPTS.md). Совместимость со стандартами: [docs/STANDARDS.md](docs/STANDARDS.md).
-Tool PKI: [docs/TOOL_PKI.md](docs/TOOL_PKI.md). Compliance evidence: [docs/COMPLIANCE.md](docs/COMPLIANCE.md).
+[English](docs/wiki/Getting-Started.md) · [Справочник API](docs/wiki/API-Reference.md) · [Примеры](docs/wiki/Examples.md)
 
-## 1. Установка
+## Установите TrustChain
+
+В macOS или Linux выполните
 
 ```bash
-pip install trustchain
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "trustchain==3.3.0"
+python -m pip check
 ```
 
-## 2. Минимальный код
+## Создайте квитанцию
+
+Сохраните код в `issue.py`. В трёх коробках по восемь единиц. Функция вернёт 24. Программа запишет подписанный ответ в `packing.tcreceipt` и выведет открытый ключ.
 
 ```python
-from trustchain import TrustChain, TrustChainConfig
+from trustchain import TrustChain, TrustChainConfig, build_receipt
 
-tc = TrustChain(TrustChainConfig(enable_chain=True, chain_dir=".trustchain"))
-out = tc.sign(tool_id="demo_tool", data={"answer": 42})
-assert tc.verify(out)
-print(out.signature[:32], "...")
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+
+@tc.tool("pack")
+def pack(boxes: int, size: int) -> dict:
+    return {"units": boxes * size}
+
+answer = pack(3, 8)
+key = tc.export_public_key()
+build_receipt(answer, key).save("packing.tcreceipt")
+print(key)
 ```
 
-## 3. CLI
+## Проверьте результат
+
+Сохраните код в `review.py`. В этом упражнении обе программы запускаете вы. В реальной работе открытый ключ ожидаемого отправителя нужно заранее получить из независимого доверенного источника. Если взять его только из проверяемого файла, подмену файла целиком вместе с ключом можно пропустить.
+
+```python
+from pathlib import Path
+from trustchain import verify_receipt
+
+pin = Path("producer.pub").read_text().strip()
+if not pin:
+    raise SystemExit("Missing trusted public key")
+
+report = verify_receipt("packing.tcreceipt", expected_public_key_b64=pin)
+if not report.valid:
+    raise SystemExit(report.errors)
+print(report.valid, report.signature_ok)
+```
+
+Запустите программы и проверьте ту же квитанцию через CLI.
 
 ```bash
-tc init
-tc log --limit 5
-tc log --graph                   # визуальная линия parent_signature
-tc log --v3                      # коммиты v3 CAS после migrate-v3 --apply
-tc manifest hash tool.json       # SHA-256 канонического manifest (как tc.manifestHash)
-tc chain-verify
-tc migrate-v3                    # отчёт: сколько v2-ops → v3 commits (без записи)
-# tc migrate-v3 --apply        # CAS + refs/v3/main + v3/migration_state.json
-tc checkpoint before-risk        # снимок текущего HEAD в refs/checkpoints/
-tc tag release-2026-04           # refs/tags/ (immutable pointer)
-tc branch experiment             # указатель ветки в refs/heads/
-tc checkout experiment           # HEAD из refs/heads/experiment.ref
-tc refs                          # список checkpoint / heads
-tc reset --dry-run --soft op_0002  # куда сдвинется HEAD (без записи)
-# файл .trustchain/reversibles.json: {"demo_tool":"demo_undo"}
-tc revert HEAD                   # подписать revert_intent (не вызывает undo в процессе)
-tc cert request --platform https://keys.trust-chain.ai   # шаги выпуска agent leaf cert (Platform CA)
-tc receipt build signed_response.json --key pubkey.json -o result.tcreceipt
-tc receipt verify result.tcreceipt --pin "BASE64_PUBLIC_KEY"
-tc standards export result.tcreceipt --format scitt -o result.air.json
-tc standards export result.tcreceipt --format w3c-vc -o result.vc.json
-tc standards export result.tcreceipt --format intoto -o result.intoto.json
-tc anchor export -d .trustchain -o chain.anchor.json
-tc anchor verify chain.anchor.json -d .trustchain
+python issue.py > producer.pub
+python review.py
+pin="$(cat producer.pub)"
+test -n "$pin" && tc receipt verify packing.tcreceipt --pin "$pin" --json
 ```
 
-Переменная **`TRUSTCHAIN_DIR`** задаёт каталог цепи. Команда **`tc config`** показывает, какой каталог реально использует CLI.
+Ожидаемый вывод Python — `True True`. В JSON у `valid` и `signature_ok` будет значение `true`. Значение `null` у `identity_ok` и `witnesses_ok` означает, что пример не содержит сертификатов и свидетельств.
 
-## 4. Офлайн-проверка экспорта
+Запустите `python review.py` ещё раз. Результат сохранится. Если изменить в копии квитанции `envelope.data.units` с 24 на 25, проверка подписи завершится ошибкой. [Примеры подмены значения и несовпадения ключа](docs/wiki/Examples.md).
 
-После экспорта `jsonl.gz` (например из TrustChain Agent):
+## Работа с файлами
+
+`tc receipt show` показывает содержимое квитанции. Сначала проверьте подпись и ожидаемый ключ по инструкции выше. При необходимости создайте отдельный файл для обмена с другой системой.
 
 ```bash
-tc-verify ./trustchain_chain.jsonl.gz --pubkey "BASE64_PUBLIC_KEY"
+tc receipt show packing.tcreceipt
+tc standards export packing.tcreceipt --format scitt -o packing.air.json
 ```
 
-С проверкой PKIX-цепочки и CRL с публичного реестра (лист Ed25519 должен совпасть с `--pubkey`):
+Сохраните исходную квитанцию. Для выгрузки журнала в формате `jsonl.gz` предназначена отдельная утилита `tc-verify`. Её параметры доступны через `tc-verify --help`.
 
-```bash
-tc-verify ./trustchain_chain.jsonl.gz --pubkey "BASE64_PUBLIC_KEY" --full-chain \
-  --registry-base "https://keys.trust-chain.ai" --agent-id "YOUR_AGENT_ID"
-```
+## Что учитывать в проекте
 
-## 5. Дальше
+- `issue.py` при каждом запуске создаёт новый ключ и перезаписывает пример. Сохраняйте открытые ключи для проверки прошлых квитанций. Закрытые ключи держите отдельно от результатов.
+- `tc.verify(answer)` проверяет свежий ответ и по умолчанию учитывает одноразовый идентификатор. Повторный вызов может вызвать `NonceReplayError`. Для повторного просмотра используйте `verify_receipt`.
+- `chain_storage="memory"` хранит историю только в текущем процессе. Для постоянного журнала настройте [PostgreSQL](docs/wiki/Architecture.md). Одна сохранённая квитанция не заменяет весь журнал.
+- Квитанция содержит читаемые данные. Проверьте их перед передачей. Подпись позволяет обнаружить изменение подписанных полей. Правильность исходных данных и результата проверяют отдельно.
 
-- [README.md](README.md) — обзор и интеграции  
-- [docs/PRODUCT_MATRIX.md](docs/PRODUCT_MATRIX.md) — OSS / Pro / SaaS  
-- [docs/RECEIPTS.md](docs/RECEIPTS.md) — `.tcreceipt` как переносимое доказательство  
-- [docs/STANDARDS.md](docs/STANDARDS.md) — SCITT / W3C VC / in-toto / альтернативы  
-- [docs/TOOL_PKI.md](docs/TOOL_PKI.md) — сертификаты инструментов и code-hash integrity  
-- [docs/COMPLIANCE.md](docs/COMPLIANCE.md) — evidence kit для compliance/audit  
-- [docs/TRUSTCHAIN_VS_GIT.md](docs/TRUSTCHAIN_VS_GIT.md) — метафора «git для AI» и реальность  
+[Формат квитанции](docs/RECEIPTS.md) · [Журнал, ветки и откаты](docs/TRUSTCHAIN_CONTEXT_LAYER.md) · [Сертификаты](docs/TOOL_PKI.md) · [Форматы обмена](docs/STANDARDS.md) · [Руководство](GUIDE_RU.md)
 
-**Идея в одной строке:** подпись доказывает, что данные пришли из реального вызова тула, а не из галлюцинации модели.
+Для работы с требованиями и проверками агента используйте [APatch Core](https://github.com/petro1eum/apatch-oss/blob/main/docs/core-quickstart-ru.md). Для согласования плана, проверки изменений и отправки файлов заказчику есть [APatch Studio](https://github.com/petro1eum/apatch-studio-oss/blob/main/docs/START-RU.md).

@@ -1,4 +1,30 @@
-# TrustChain -- Руководство пользователя
+# TrustChain — Руководство пользователя
+
+## 3.3.0 · Как проверить подписанный результат
+
+Запустите пример в новом виртуальном окружении с Python 3.10 или новее. Для примера журнал хранится в памяти.
+
+```bash
+python -m pip install "trustchain==3.3.0"
+```
+
+```python
+from trustchain import TrustChain, TrustChainConfig, build_receipt, verify_receipt
+
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+answer = tc.sign("pack", {"units": 24})
+key = tc.export_public_key()
+receipt = build_receipt(answer, key)
+print(verify_receipt(receipt, expected_public_key_b64=key).valid)
+```
+
+Ожидаемый результат — `True`. При обмене данными получите открытый ключ отправителя из независимого доверенного источника. Подпись защищает целостность подписанных данных. Правильность расчёта проверьте отдельно.
+
+[Пример с двумя процессами](QUICK_START.md) · [API](docs/wiki/API-Reference.md) · [FAQ](docs/wiki/FAQ.md)
+
+---
+
+## Руководство для предыдущей версии · 3.0.0
 
 ## Что такое TrustChain?
 
@@ -38,12 +64,12 @@ pip install trustchain
 Для дополнительных возможностей:
 
 ```bash
-uv pip install trustchain[integrations]  # LangChain + MCP
-uv pip install trustchain[ai]            # OpenAI + Anthropic + LangChain
-uv pip install trustchain[mcp]           # Только MCP Server
-uv pip install trustchain[redis]         # Распределенный nonce storage
-uv pip install trustchain[fastapi]       # Middleware для FastAPI
-uv pip install trustchain[all]           # Всё перечисленное выше
+uv pip install "trustchain[integrations]"  # LangChain + MCP
+uv pip install "trustchain[ai]"            # OpenAI + Anthropic + LangChain
+uv pip install "trustchain[mcp]"           # Только MCP Server
+uv pip install "trustchain[redis]"         # Распределенный nonce storage
+uv pip install "trustchain[fastapi]"       # Middleware для FastAPI
+uv pip install "trustchain[all]"           # Всё перечисленное выше
 ```
 
 ---
@@ -53,10 +79,10 @@ uv pip install trustchain[all]           # Всё перечисленное в�
 ### Базовое использование
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
 # Создаем экземпляр TrustChain
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # Регистрируем функцию как подписываемый инструмент
 @tc.tool("weather")
@@ -154,22 +180,22 @@ tc.verify(result)  # NonceReplayError -- nonce уже использован
 ### Использование
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # Шаг 1: Поиск (без родителя)
-step1 = tc._signer.sign("search", {"query": "balance", "results": [100, 200]})
+step1 = tc.sign("search", {"query": "balance", "results": [100, 200]})
 
 # Шаг 2: Анализ (ссылается на шаг 1)
-step2 = tc._signer.sign(
+step2 = tc.sign(
     "analyze", 
     {"summary": "total=300"},
     parent_signature=step1.signature  # Связь с предыдущим шагом
 )
 
 # Шаг 3: Отчет (ссылается на шаг 2)
-step3 = tc._signer.sign(
+step3 = tc.sign(
     "report",
     {"text": "Balance is 300"},
     parent_signature=step2.signature
@@ -367,7 +393,7 @@ tree = MerkleTree.from_chunks(pages)
 print(tree.root)  # Один хеш для всего документа
 
 # Подписываем только root
-signed = tc._signer.sign("document", {"merkle_root": tree.root})
+signed = tc.sign("document", {"merkle_root": tree.root})
 
 # Позже: проверяем только страницу 42
 proof = tree.get_proof(42)

@@ -62,54 +62,56 @@ Current stable contract:
 | `witnesses` | no | Optional witness co-signatures or custody proofs. |
 | `summary` | no | Human-readable helper fields. Not trusted for cryptographic checks. |
 
-## Verification Model
+## Verification model
 
-Base verification:
-
-1. Load the receipt.
-2. Rebuild the canonical TrustChain envelope.
-3. Verify `envelope.signature` with `key.public_key_b64`.
-4. Optionally pin the expected public key.
-5. Optionally enforce freshness, certificate identity, CRL, or witnesses.
+Start with the [two-process example](wiki/Getting-Started.md). The reviewer reads `packing.tcreceipt` and obtains the producer's public key independently. The following code uses the example's separate `producer.pub` file.
 
 ```python
+from pathlib import Path
 from trustchain import Receipt
 
-receipt = Receipt.load("result.tcreceipt")
-result = receipt.verify(expected_public_key_b64=trusted_public_key)
-assert result.valid
+pin = Path("producer.pub").read_text().strip()
+if not pin:
+    raise SystemExit("Missing trusted public key")
+receipt = Receipt.load("packing.tcreceipt")
+report = receipt.verify(expected_public_key_b64=pin)
+if not report.valid:
+    raise SystemExit(report.errors)
+print(report.signature_ok)
 ```
 
-Important distinction:
+1. Check the signature against the embedded key. This establishes internal consistency for the signed fields.
+2. Require the expected key when attributing the result to a known producer. A different key can yield `signature_ok=True` and `valid=False`.
+3. Apply any required age, identity and witness policies. The receipt identity check inspects the certificate representation. Certificate path validation, authorized identity and revocation checks require separate trust decisions.
+4. Use the signed envelope to inspect the result. Treat `summary` and other display fields as untrusted. [Details and negative examples](wiki/Examples.md).
 
-- Without a pinned key, verification proves the receipt is internally
-  consistent: it was signed by the embedded key.
-- With a pinned key or verified certificate chain, verification proves the
-  receipt came from the expected signer.
+The receipt check can be repeated. The live `TrustChain.verify` API applies nonce and freshness checks by default.
 
 ## CLI
 
+After running the example, use the same trusted key and receipt. Require a nonempty pin before running the verifier.
+
 ```bash
-tc receipt build signed_response.json --key pubkey.json -o result.tcreceipt
-tc receipt show result.tcreceipt
-tc receipt verify result.tcreceipt --pin BASE64_PUBLIC_KEY
+tc receipt show packing.tcreceipt
+pin="$(cat producer.pub)"
+test -n "$pin" && tc receipt verify packing.tcreceipt --pin "$pin" --json
 ```
 
-## Standards Export
+To wrap a previously exported complete signed response, use `tc receipt build signed_response.json --key pubkey.json -o packing.tcreceipt` in a separate directory. The key must correspond to the signer of the original response.
 
-`.tcreceipt` remains the native source of truth. Standards exports are
-interoperability wrappers:
+## Standards export
+
+Retain the original receipt alongside the exported wrappers.
 
 ```bash
-tc standards export result.tcreceipt --format scitt -o result.air.json
-tc standards export result.tcreceipt --format w3c-vc -o result.vc.json
-tc standards export result.tcreceipt --format intoto -o result.intoto.json
+tc standards export packing.tcreceipt --format scitt -o result.air.json
+tc standards export packing.tcreceipt --format w3c-vc -o result.vc.json
+tc standards export packing.tcreceipt --format intoto -o result.intoto.json
 ```
 
 ## Anchoring
 
-A local chain is tamper-evident. To make rewrites detectable outside the local
-machine, store a chain-head checkpoint somewhere the agent cannot modify:
+For an existing file-backed chain, store a chain-head checkpoint somewhere the agent cannot modify. The in-memory quick start does not create this directory.
 
 ```bash
 tc anchor export -d .trustchain -o chain.anchor.json
@@ -133,8 +135,4 @@ compliance by themselves.
 For high-assurance deployments, combine receipts with pinned identities,
 revocation checks, external anchoring, KMS/HSM, and operational controls.
 
-Related:
-
-- Tool PKI: `docs/TOOL_PKI.md` / `docs/tool-pki.html`
-- Compliance evidence: `docs/COMPLIANCE.md` / `docs/compliance.html`
-- Standards export: `docs/STANDARDS.md` / `docs/standards.html`
+[Tool PKI](TOOL_PKI.md) · [Compliance evidence](COMPLIANCE.md) · [Standards](STANDARDS.md)

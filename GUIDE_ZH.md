@@ -1,4 +1,30 @@
-# TrustChain -- 用户指南
+# TrustChain — 用户指南
+
+## 3.3.0 · 验证已签名的结果
+
+请在使用 Python 3.10 或更高版本的新虚拟环境中运行此示例。示例将日志保存在内存中。
+
+```bash
+python -m pip install "trustchain==3.3.0"
+```
+
+```python
+from trustchain import TrustChain, TrustChainConfig, build_receipt, verify_receipt
+
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+answer = tc.sign("pack", {"units": 24})
+key = tc.export_public_key()
+receipt = build_receipt(answer, key)
+print(verify_receipt(receipt, expected_public_key_b64=key).valid)
+```
+
+预期输出为 `True`。在实际交换数据时，请通过独立且可信的渠道获取发送方的公钥。签名可以验证已签名数据的完整性。计算是否正确需要另行核实。
+
+[双进程示例](docs/wiki/Getting-Started.md) · [API](docs/wiki/API-Reference.md) · [FAQ](docs/wiki/FAQ.md)
+
+---
+
+## 旧版指南 · 3.0.0
 
 ## 什么是 TrustChain？
 
@@ -38,12 +64,12 @@ pip install trustchain
 附加功能：
 
 ```bash
-uv pip install trustchain[integrations]  # LangChain + MCP
-uv pip install trustchain[ai]            # OpenAI + Anthropic + LangChain
-uv pip install trustchain[mcp]           # 仅 MCP 服务器
-uv pip install trustchain[redis]         # 分布式随机数存储
-uv pip install trustchain[fastapi]       # FastAPI 中间件
-uv pip install trustchain[all]           # 上述全部
+uv pip install "trustchain[integrations]"  # LangChain + MCP
+uv pip install "trustchain[ai]"            # OpenAI + Anthropic + LangChain
+uv pip install "trustchain[mcp]"           # 仅 MCP 服务器
+uv pip install "trustchain[redis]"         # 分布式随机数存储
+uv pip install "trustchain[fastapi]"       # FastAPI 中间件
+uv pip install "trustchain[all]"           # 上述全部
 ```
 
 ---
@@ -53,10 +79,10 @@ uv pip install trustchain[all]           # 上述全部
 ### 基本用法
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
 # 创建 TrustChain 实例
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # 将函数注册为签名工具
 @tc.tool("weather")
@@ -152,22 +178,22 @@ tc.verify(result)  # NonceReplayError -- 随机数已使用
 ### 使用方法
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # 步骤 1：搜索（无父级）
-step1 = tc._signer.sign("search", {"query": "balance", "results": [100, 200]})
+step1 = tc.sign("search", {"query": "balance", "results": [100, 200]})
 
 # 步骤 2：分析（引用步骤 1）
-step2 = tc._signer.sign(
+step2 = tc.sign(
     "analyze", 
     {"summary": "total=300"},
     parent_signature=step1.signature  # 与上一步的链接
 )
 
 # 步骤 3：报告（引用步骤 2）
-step3 = tc._signer.sign(
+step3 = tc.sign(
     "report",
     {"text": "Balance is 300"},
     parent_signature=step2.signature
@@ -363,7 +389,7 @@ tree = MerkleTree.from_chunks(pages)
 print(tree.root)  # 整个文档的单个哈希
 
 # 仅签名根
-signed = tc._signer.sign("document", {"merkle_root": tree.root})
+signed = tc.sign("document", {"merkle_root": tree.root})
 
 # 稍后：仅验证第 42 页
 proof = tree.get_proof(42)

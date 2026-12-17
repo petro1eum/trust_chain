@@ -1,85 +1,28 @@
 # TrustChain
 
-TrustChain is a cryptographic verification layer for AI agent tool calls. It adds Ed25519 signatures to every tool response, enabling proof of authenticity, tamper detection, and complete audit trails.
+Use [TrustChain 3.3.0](https://pypi.org/project/trustchain/3.3.0/) to sign a tool response and give someone else a portable record to verify. Python 3.10+ and the open-source package are enough for the first example.
 
-## Key Features
+**[Make your first receipt →](Getting-Started.md)** · [Быстрый старт на русском](../../QUICK_START.md) · [Code and reference documents](../../docs/README.md)
 
-- **Cryptographic Signatures**: Every tool response is signed with Ed25519
-- **Replay Protection**: Nonce-based protection against replay attacks
-- **Chain of Trust**: Link operations cryptographically to prove execution order
-- **Portable Receipts**: `.tcreceipt` files can be verified offline by customers, auditors, or other agents
-- **Standards Export**: SCITT-shaped JSON, W3C VC envelopes, and in-toto Statements
-- **Anchoring**: `tc anchor export` creates chain-head checkpoints for external evidence stores
-- **Tool PKI**: Tool certificates bind source-code hashes, permissions, and revocation to tool identity
-- **Key Rotation**: Seamless key management with persistence
-- **Merkle Trees**: Verify large documents with compact proofs
-- **CloudEvents**: Standard event format for Kafka and other systems
+## Choose a task
 
-## Use Cases
+| What you want to do | Where to start |
+| --- | --- |
+| Sign a result and verify it in a second process | [Getting started](Getting-Started.md) |
+| See what happens with an altered value or the wrong key | [Examples](Examples.md) |
+| Check parameters, return fields or CLI behavior | [API reference](API-Reference.md) |
+| Decide where to keep keys, responses and log records | [Architecture](Architecture.md) |
+| Resolve a replay error, a storage warning or a failed verification | [FAQ](FAQ.md) |
+| Run a notebook with synthetic data | [Five notebooks and their requirements](../../examples/README.md) |
 
-| Industry | Use Case |
-|----------|----------|
-| FinTech | Audit trails for AI-driven financial operations |
-| LegalTech | Document verification with Merkle proofs |
-| Healthcare | HIPAA-compliant AI data handling |
-| Enterprise | SOC2-ready AI deployments |
+## What a receipt tells you
 
-## Quick Links
+Suppose an agent reports 24 units. The signed envelope lets a recipient detect a change from 24 to 25. An independently trusted public key lets the recipient check who controlled the signing key. To decide whether 24 is correct, the recipient still needs reliable inputs and a check of the calculation.
 
-- [Getting Started](Getting-Started)
-- [API Reference](API-Reference)
-- [Examples](Examples)
-- [Architecture](Architecture)
-- [Security](Security)
-- [FAQ](FAQ)
-- [Receipt Spec](../RECEIPTS.md)
-- [Standards & Positioning](../STANDARDS.md)
-- [Tool PKI](../TOOL_PKI.md)
-- [Compliance Evidence](../COMPLIANCE.md)
+A receipt contains readable data. Review its contents before sharing. For higher assurance, examine the [attribution fields and key custody](../../docs/ATTRIBUTION_AND_VALIDITY.md), [tool certificates](../../docs/TOOL_PKI.md) and [receipt format](../../docs/RECEIPTS.md).
 
-## Installation
+## Where APatch fits
 
-```bash
-pip install trustchain
-```
+[APatch Core](https://github.com/petro1eum/apatch-oss) associates coding work with requirements and verification. [APatch Studio](https://github.com/petro1eum/apatch-studio-oss) lets a person review a plan, run a local agent and deliver agreed files. A customer in CoWork reviews the actual submission and makes a separate acceptance decision.
 
-With optional integrations:
-
-```bash
-pip install trustchain[integrations]  # LangChain + MCP
-pip install trustchain[ai]            # OpenAI + Anthropic + LangChain
-pip install trustchain[mcp]           # MCP Server only
-pip install trustchain[redis]         # Distributed nonce storage
-```
-
-## Basic Example
-
-```python
-from trustchain import TrustChain
-
-tc = TrustChain()
-
-@tc.tool("weather")
-def get_weather(city: str) -> dict:
-    return {"city": city, "temp": 22}
-
-result = get_weather("London")
-print(result.signature)  # Ed25519 signature
-print(tc.verify(result)) # True
-```
-
-## Interactive Examples
-
-| Notebook | Description |
-|----------|-------------|
-| [trustchain_tutorial.ipynb](../examples/trustchain_tutorial.ipynb) | Basic tutorial - 7 core use cases |
-| [trustchain_advanced.ipynb](../examples/trustchain_advanced.ipynb) | Advanced - key persistence, multi-agent |
-| [trustchain_full_demo.ipynb](../examples/trustchain_full_demo.ipynb) | Full walkthrough across core features |
-
-## Version
-
-Current version: 3.3.0
-
-## License
-
-MIT License
+[Open-source and commercial features](../../docs/PRODUCT_MATRIX.md) · [Interoperability](../../docs/STANDARDS.md) · [Compliance evidence](../../docs/COMPLIANCE.md) · [MIT license](../../LICENSE)
