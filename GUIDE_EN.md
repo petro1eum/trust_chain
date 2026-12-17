@@ -1,4 +1,30 @@
-# TrustChain -- User Guide
+# TrustChain — User Guide
+
+## 3.3.0 · Verify a signed result
+
+Run this example with Python 3.10+ in a fresh virtual environment. It uses a temporary in-memory log.
+
+```bash
+python -m pip install "trustchain==3.3.0"
+```
+
+```python
+from trustchain import TrustChain, TrustChainConfig, build_receipt, verify_receipt
+
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+answer = tc.sign("pack", {"units": 24})
+key = tc.export_public_key()
+receipt = build_receipt(answer, key)
+print(verify_receipt(receipt, expected_public_key_b64=key).valid)
+```
+
+The expected output is `True`. For a real exchange, obtain the expected public key independently. The signature covers the signed data. Check the calculation separately.
+
+[Two-process example](docs/wiki/Getting-Started.md) · [API](docs/wiki/API-Reference.md) · [FAQ](docs/wiki/FAQ.md)
+
+---
+
+## Earlier guide · 3.0.0
 
 ## What is TrustChain?
 
@@ -38,12 +64,12 @@ pip install trustchain
 For additional features:
 
 ```bash
-uv pip install trustchain[integrations]  # LangChain + MCP
-uv pip install trustchain[ai]            # OpenAI + Anthropic + LangChain
-uv pip install trustchain[mcp]           # MCP Server only
-uv pip install trustchain[redis]         # Distributed nonce storage
-uv pip install trustchain[fastapi]       # FastAPI middleware
-uv pip install trustchain[all]           # Everything listed above
+uv pip install "trustchain[integrations]"  # LangChain + MCP
+uv pip install "trustchain[ai]"            # OpenAI + Anthropic + LangChain
+uv pip install "trustchain[mcp]"           # MCP Server only
+uv pip install "trustchain[redis]"         # Distributed nonce storage
+uv pip install "trustchain[fastapi]"       # FastAPI middleware
+uv pip install "trustchain[all]"           # Everything listed above
 ```
 
 ---
@@ -53,10 +79,10 @@ uv pip install trustchain[all]           # Everything listed above
 ### Basic Usage
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
 # Create TrustChain instance
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # Register function as a signed tool
 @tc.tool("weather")
@@ -154,22 +180,22 @@ You need to prove that step 2 was performed based on step 1, not fabricated.
 ### Usage
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # Step 1: Search (no parent)
-step1 = tc._signer.sign("search", {"query": "balance", "results": [100, 200]})
+step1 = tc.sign("search", {"query": "balance", "results": [100, 200]})
 
 # Step 2: Analysis (references step 1)
-step2 = tc._signer.sign(
+step2 = tc.sign(
     "analyze", 
     {"summary": "total=300"},
     parent_signature=step1.signature  # Link to previous step
 )
 
 # Step 3: Report (references step 2)
-step3 = tc._signer.sign(
+step3 = tc.sign(
     "report",
     {"text": "Balance is 300"},
     parent_signature=step2.signature
@@ -367,7 +393,7 @@ tree = MerkleTree.from_chunks(pages)
 print(tree.root)  # Single hash for entire document
 
 # Sign only the root
-signed = tc._signer.sign("document", {"merkle_root": tree.root})
+signed = tc.sign("document", {"merkle_root": tree.root})
 
 # Later: verify only page 42
 proof = tree.get_proof(42)

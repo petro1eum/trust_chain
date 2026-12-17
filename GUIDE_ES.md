@@ -1,4 +1,30 @@
-# TrustChain -- Guía del Usuario
+# TrustChain — Guía del Usuario
+
+## 3.3.0 · Verificar un resultado firmado
+
+Ejecute el ejemplo en un entorno virtual nuevo con Python 3.10 o posterior. El registro se guarda en memoria.
+
+```bash
+python -m pip install "trustchain==3.3.0"
+```
+
+```python
+from trustchain import TrustChain, TrustChainConfig, build_receipt, verify_receipt
+
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
+answer = tc.sign("pack", {"units": 24})
+key = tc.export_public_key()
+receipt = build_receipt(answer, key)
+print(verify_receipt(receipt, expected_public_key_b64=key).valid)
+```
+
+El resultado esperado es `True`. En un intercambio real, obtenga la clave pública de una fuente de confianza independiente. La firma permite comprobar la integridad de los datos firmados. Verifique el cálculo por separado.
+
+[Ejemplo con dos procesos](docs/wiki/Getting-Started.md) · [API](docs/wiki/API-Reference.md) · [FAQ](docs/wiki/FAQ.md)
+
+---
+
+## Guía de la versión anterior · 3.0.0
 
 ## ¿Qué es TrustChain?
 
@@ -38,12 +64,12 @@ pip install trustchain
 Para funciones adicionales:
 
 ```bash
-uv pip install trustchain[integrations]  # LangChain + MCP
-uv pip install trustchain[ai]            # OpenAI + Anthropic + LangChain
-uv pip install trustchain[mcp]           # Solo servidor MCP
-uv pip install trustchain[redis]         # Almacenamiento distribuido de nonce
-uv pip install trustchain[fastapi]       # Middleware para FastAPI
-uv pip install trustchain[all]           # Todo lo anterior
+uv pip install "trustchain[integrations]"  # LangChain + MCP
+uv pip install "trustchain[ai]"            # OpenAI + Anthropic + LangChain
+uv pip install "trustchain[mcp]"           # Solo servidor MCP
+uv pip install "trustchain[redis]"         # Almacenamiento distribuido de nonce
+uv pip install "trustchain[fastapi]"       # Middleware para FastAPI
+uv pip install "trustchain[all]"           # Todo lo anterior
 ```
 
 ---
@@ -53,10 +79,10 @@ uv pip install trustchain[all]           # Todo lo anterior
 ### Uso Básico
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
 # Crear instancia de TrustChain
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # Registrar función como herramienta firmada
 @tc.tool("weather")
@@ -152,22 +178,22 @@ Necesitas demostrar que el paso 2 se realizó basándose en el paso 1, no fabric
 ### Uso
 
 ```python
-from trustchain import TrustChain
+from trustchain import NonceReplayError, TrustChain, TrustChainConfig
 
-tc = TrustChain()
+tc = TrustChain(TrustChainConfig(chain_storage="memory"))
 
 # Paso 1: Búsqueda (sin padre)
-step1 = tc._signer.sign("search", {"query": "balance", "results": [100, 200]})
+step1 = tc.sign("search", {"query": "balance", "results": [100, 200]})
 
 # Paso 2: Análisis (referencia paso 1)
-step2 = tc._signer.sign(
+step2 = tc.sign(
     "analyze", 
     {"summary": "total=300"},
     parent_signature=step1.signature  # Enlace al paso anterior
 )
 
 # Paso 3: Informe (referencia paso 2)
-step3 = tc._signer.sign(
+step3 = tc.sign(
     "report",
     {"text": "Balance is 300"},
     parent_signature=step2.signature

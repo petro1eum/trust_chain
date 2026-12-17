@@ -3,15 +3,19 @@
 ## OSS — `trustchain` (PyPI, MIT)
 
 - `@tc.tool` decorator, `TrustChain.sign` / `verify`, `TrustChainVerifier`  
-- File-backed `.trustchain/` chain, CLI `tc` (`tc cert request` — шаги к leaf cert на Platform, `tc-verify` — офлайн-проверка `jsonl.gz`)  
+- PostgreSQL operation log, temporary in-memory mode for tests and a legacy file-backed chain. [Storage settings](wiki/API-Reference.md#storage-and-replay).
 - `.tcreceipt` portable proof: `tc receipt build/show/verify`, browser/offline verification  
 - Standards export: `tc standards export --format scitt|w3c-vc|intoto`, plus `trustchain.standards.*` Python adapters  
 - Chain anchoring: `tc anchor export` / `tc anchor verify` for external chain-head checkpoints  
 - Tool PKI: `ToolCertificate`, `ToolRegistry`, source-code hash checks, local certificate store  
-- Merkle / verifiable log modes (Postgres backend optional); `tc chain-verify --pubkey` re-verifies Ed25519 signatures  
+- Merkle proofs, signed chain verification and the `tc-verify` CLI for exported logs.
 - Basic `ReasoningChain` (signed reasoning steps + `export_json`)  
 - `policy_hooks` (lightweight validation callbacks); bare-key by default (no CA bootstrap)  
 - Integrations: LangChain, MCP, FastAPI, Pydantic v2, OpenTelemetry  
+
+## Working with APatch
+
+[APatch Core](https://github.com/petro1eum/apatch-oss) uses TrustChain to sign evidence about software changes. [APatch Studio OSS](https://github.com/petro1eum/apatch-studio-oss) adds a local browser interface. Both can run locally without a hosted account. A connected CoWork project supplies its own membership, assignment and acceptance decisions.
 
 ## Pro — `trustchain-pro` (commercial)
 
@@ -34,4 +38,4 @@ Paid private distribution: authorized wheel or private repository access, not pu
 ## Agent product — `TrustChain_Agent`
 
 - Chat BFF + SSE, tool execution with **real** `trustchain` signing  
-- Panel UI, optional `trustchain-pro` routes under `/api/trustchain-pro/*`  
+- Panel UI, optional `trustchain-pro` routes under `/api/trustchain-pro/*`
