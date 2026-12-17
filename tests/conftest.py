@@ -92,8 +92,11 @@ def _docker_available() -> bool:
 
 
 @pytest.fixture(scope="session")
-def postgres_chain_dsn() -> Iterator[str]:
-    """PG 17 + role/schema ``tc_verifiable_log`` (ADR-SEC-002 parity)."""
+def _pg17_address() -> Iterator[tuple[str, int]]:
+    """Use only the disposable loopback sidecar in isolated CI, never a supplied DSN."""
+    if os.environ.get("TC_CI_PG17_SIDECAR") == "1":
+        yield "127.0.0.1", 5432
+        return
     if not _docker_available():
         pytest.skip("Docker daemon is not available — PG integration tests skipped")
 
@@ -101,8 +104,6 @@ def postgres_chain_dsn() -> Iterator[str]:
         from testcontainers.postgres import PostgresContainer  # type: ignore
     except ImportError:
         pytest.skip("testcontainers[postgresql] not installed")
-
-    import psycopg
 
     container = PostgresContainer(
         image="postgres:17-alpine",
@@ -112,9 +113,18 @@ def postgres_chain_dsn() -> Iterator[str]:
     )
     container.start()
     try:
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(5432))
+        yield container.get_container_host_ip(), int(container.get_exposed_port(5432))
+    finally:
+        container.stop()
 
+
+@pytest.fixture(scope="session")
+def postgres_chain_dsn(_pg17_address: tuple[str, int]) -> Iterator[str]:
+    """PG 17 + role/schema ``tc_verifiable_log`` (ADR-SEC-002 parity)."""
+    import psycopg
+
+    host, port = _pg17_address
+    try:
         admin_dsn = (
             f"postgresql://trustchain_admin:admin_pw_test@{host}:{port}/trustchain"
         )
@@ -170,7 +180,6 @@ def postgres_chain_dsn() -> Iterator[str]:
     finally:
         _PG_STATE["dsn"] = None
         _PG_STATE["admin_dsn"] = None
-        container.stop()
 
 
 @pytest.fixture

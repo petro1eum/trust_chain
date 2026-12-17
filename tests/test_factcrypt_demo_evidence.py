@@ -1,8 +1,9 @@
 """Run the published FactCrypt example's WebCrypto checks against real receipts."""
+
 import json
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.skipif(NODE is None, reason="node binary not on PATH")
 def test_public_demo_rejects_changed_evidence(tmp_path):
     script = tmp_path / "verify-demo.mjs"
-    script.write_text(r'''
+    script.write_text(r"""
 import {readFileSync} from 'node:fs';
 import {webcrypto} from 'node:crypto';
 const root = process.argv[2];
@@ -40,9 +41,14 @@ for (const [name, edit] of Object.entries(edits)) {
   rejected[name] = (await verify(candidate)).some(([, passed]) => !passed);
 }
 console.log(JSON.stringify({original, rejected}));
-''')
-    result = subprocess.run([NODE, str(script), str(ROOT)], capture_output=True,
-                            text=True, check=True, timeout=20)
+""")
+    result = subprocess.run(
+        [NODE, str(script), str(ROOT)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
     evidence = json.loads(result.stdout)
     assert len(evidence["original"]) == 8
     assert all(passed for _, passed in evidence["original"])

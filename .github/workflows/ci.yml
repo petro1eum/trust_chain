@@ -1,10 +1,9 @@
 name: CI
 
+# The automatic checks run in scripts/ci/trustchain via the private GitHub App.
+# Keep this workflow available for a manual cross-check.
 on:
-  push:
-    branches: [ main, develop ]
-  pull_request:
-    branches: [ main, develop ]
+  workflow_dispatch:
 
 jobs:
   test:

@@ -1,9 +1,9 @@
 name: Executable notebooks
+# The automatic checks run in scripts/ci/trustchain via the private GitHub App.
+# Keep this workflow available for a manual cross-check.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    paths: ['examples/**', 'scripts/check_notebook*', 'trustchain*/**', '.github/workflows/notebooks.yml', 'pyproject.toml']
+  workflow_dispatch:
+
 permissions:
   contents: read
 jobs:
