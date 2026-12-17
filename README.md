@@ -4,7 +4,7 @@
 
 [PyPI](https://pypi.org/project/trustchain/3.3.0/) · [Quick start](https://github.com/petro1eum/trust_chain/wiki/Getting-Started) · [Быстрый старт](QUICK_START.md) · [API](docs/wiki/API-Reference.md) · [Notebooks](examples/README.md) · [MIT license](LICENSE)
 
-## Quick start
+## Installation
 
 Use **Python 3.10+** in a new directory. On macOS or Linux run
 
@@ -13,6 +13,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install "trustchain==3.3.0"
 ```
+
+## Quick start
 
 Save the following as `packing.py` and run `python packing.py`. This example uses a temporary in-memory chain. No database, hosted registry or model key is required.
 
@@ -57,6 +59,19 @@ The first check verifies the signed quantity. Changing 24 to 25 breaks verificat
 | Can a reviewer reopen the same evidence? | `verify_receipt(path, expected_public_key_b64=pin)` | Check `valid`, inspect errors and apply any required identity, witness or age policy. |
 | Did the signed steps link in order? | `tc.verify_chain(steps)` | Each step must reference the preceding signature. Pass fresh responses to this check. |
 | Is the signed value the correct business result? | Independent acceptance tests | Compare the data, inputs and agreed criteria. A valid signature alone cannot answer this. |
+
+## CLI
+
+The package installs two commands for different inputs. Check the command help before using an existing export.
+
+| Input | Command | Purpose |
+| --- | --- | --- |
+| A receipt from the example | `tc receipt show packing.tcreceipt` | Inspect the contents locally. |
+| A receipt and a trusted public key | `tc receipt verify packing.tcreceipt --pin "${PUBLIC_KEY:?}" --json` | Verify against the expected signer. Set `PUBLIC_KEY` to a nonempty Base64 public key obtained independently. |
+| A verified receipt | `tc standards export packing.tcreceipt --format scitt -o packing.air.json` | Create an exchange document. Retain the original receipt. |
+| A chain export | `tc-verify --help` | Select the log verification options for an existing export. |
+
+For a copyable workflow that passes the public key between two processes, follow [Getting started](docs/wiki/Getting-Started.md). Read [the CLI and format reference](docs/RECEIPTS.md) for additional export formats.
 
 ## Storage and keys
 
