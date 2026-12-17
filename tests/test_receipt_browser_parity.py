@@ -50,7 +50,12 @@ def _run_node_verify(receipt_path: Path, page="docs/verify.html") -> dict:
     script = Path(receipt_path.parent) / "_verify.mjs"
     script.write_text(textwrap.dedent(_NODE_SCRIPT))
     proc = subprocess.run(
-        [NODE, str(script), str(receipt_path), str(Path(__file__).resolve().parents[1] / page)],
+        [
+            NODE,
+            str(script),
+            str(receipt_path),
+            str(Path(__file__).resolve().parents[1] / page),
+        ],
         capture_output=True,
         text=True,
         timeout=15,
@@ -97,9 +102,13 @@ def test_node_parity_with_metadata_and_certificate(tmp_path: Path):
 @pytest.mark.parametrize("page", ["docs/verify.html", "examples/verify.html"])
 def test_shipped_page_handles_unicode_and_attribution(tmp_path, page):
     signer = Signer()
-    response = signer.sign("source", {"client": "Учебный клиент А 🔐", "value": 12},
-                           signer_role="tool", input_hash="sha256:example",
-                           metadata={"label": "Цена"})
+    response = signer.sign(
+        "source",
+        {"client": "Учебный клиент А 🔐", "value": 12},
+        signer_role="tool",
+        input_hash="sha256:example",
+        metadata={"label": "Цена"},
+    )
     receipt = build_receipt(response, signer.get_public_key())
     result = _run_node_verify(receipt.save(tmp_path / "unicode.tcreceipt"), page)
     assert result["canonical"] == _canonical_envelope_bytes(receipt.envelope).decode()
@@ -108,11 +117,16 @@ def test_shipped_page_handles_unicode_and_attribution(tmp_path, page):
 
 def test_shipped_page_keeps_legacy_signature_support(tmp_path):
     import base64
+
     signer = Signer()
-    receipt = build_receipt(signer.sign("legacy", {"message": "Пример"}), signer.get_public_key())
-    receipt.envelope["signature"] = base64.b64encode(signer._raw_sign(
-        _canonical_envelope_bytes(receipt.envelope, include_signature_id=False)
-    )).decode()
+    receipt = build_receipt(
+        signer.sign("legacy", {"message": "Пример"}), signer.get_public_key()
+    )
+    receipt.envelope["signature"] = base64.b64encode(
+        signer._raw_sign(
+            _canonical_envelope_bytes(receipt.envelope, include_signature_id=False)
+        )
+    ).decode()
     result = _run_node_verify(receipt.save(tmp_path / "legacy.tcreceipt"))
     assert result["verify_ok"] and result["tamper_rejected"]
 
@@ -121,7 +135,9 @@ def test_factcrypt_recording_verifies_in_shipped_page(tmp_path):
     root = Path(__file__).resolve().parents[1] / "docs/assets/factcrypt-demo"
     source = json.loads((root / "public.tcreceipt").read_text())
     result_receipt = json.loads((root / "replay-result.tcreceipt").read_text())
-    for index, receipt in enumerate([source, source["envelope"]["data"]["source_activation"], result_receipt]):
+    for index, receipt in enumerate(
+        [source, source["envelope"]["data"]["source_activation"], result_receipt]
+    ):
         path = tmp_path / f"recording-{index}.tcreceipt"
         path.write_text(json.dumps(receipt))
         result = _run_node_verify(path)
