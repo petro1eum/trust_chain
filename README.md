@@ -1,4 +1,4 @@
-# TrustChain v3.3.0
+# TrustChain
 
 **Sign a tool result in Python. Verify it later, even on a different machine.** TrustChain packages the signed response and its public key in a portable `.tcreceipt` file. The recipient can check the signature against a key they trust without calling the original tool.
 
