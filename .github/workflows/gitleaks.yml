@@ -1,10 +1,9 @@
 name: gitleaks
+# The automatic checks run in scripts/ci/trustchain via the private GitHub App.
+# Keep this workflow available for a manual cross-check.
 on:
-  push:
-    branches: [main]
-  pull_request:
-  schedule:
-    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
 jobs:
   scan:
     runs-on: ubuntu-latest

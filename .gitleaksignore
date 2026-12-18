@@ -16,3 +16,9 @@ d18006dcb10545431365ce508125694a963b5289:examples/trustchain_pro.ipynb:generic-a
 dbdf8219f4da4100be1c4c004876bbb9a4d6a1c1:examples/trustchain_pro.ipynb:generic-api-key:79
 12300895866b1b3b13589b62be2585342c1c3325:examples/trustchain_pro.ipynb:generic-api-key:82
 c6fd86d38cc5f23fe350555b09876fe17ce9b4a7:keys/analytics_engine_private.pem:private-key:1
+
+# Public key identifiers printed by get_key_id() and rotate_keys() in archived
+# notebook HTML. Match only these three historical lines, never future commits.
+452096ee660cd9b7410e93dd32bc9ddb7245ac15:docs/notebooks/trustchain_full_demo.html:generic-api-key:104
+452096ee660cd9b7410e93dd32bc9ddb7245ac15:docs/notebooks/trustchain_advanced.html:generic-api-key:201
+20124a79de2efeba7f8d9265c42b2a6137554f8f:docs/notebooks/trustchain_full_demo.html:generic-api-key:94
