@@ -42,7 +42,7 @@ class AsyncTrustChain:
     def __init__(self, config: Optional[TrustChainConfig] = None):
         """Initialize AsyncTrustChain with optional configuration."""
         self.config = config or TrustChainConfig()
-        self._signer = Signer(algorithm=self.config.algorithm)
+        self._signer = Signer.from_config(self.config)
         self._storage: Storage = MemoryStorage()
         self._tools: Dict[str, Callable] = {}
         self._lock = asyncio.Lock()

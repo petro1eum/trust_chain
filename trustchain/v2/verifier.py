@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Union
 
 try:
-    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from trustchain import signatures as suites
 
     HAS_CRYPTOGRAPHY = True
 except ImportError:
     HAS_CRYPTOGRAPHY = False
 
-from .signer import SignedResponse, _canonical_json_from_response
+from .signer import SignedResponse, Signer, _verify_response
 
 
 @dataclass
@@ -59,11 +59,13 @@ class TrustChainVerifier:
         key_id: Optional[str] = None,
         max_age_seconds: Optional[int] = 300,
         max_future_skew_seconds: int = 30,
+        *,
+        algorithm: Optional[str] = None,
     ):
         """Initialize verifier with public key.
 
         Args:
-            public_key: Base64-encoded Ed25519 public key
+            public_key: Base64-encoded profile public key
             key_id: Optional key identifier for logging
             max_age_seconds: Reject responses older than this age. Use None to disable.
             max_future_skew_seconds: Allowed future clock skew for timestamps.
@@ -77,8 +79,8 @@ class TrustChainVerifier:
         self._max_future_skew_seconds = max_future_skew_seconds
 
         try:
-            public_bytes = base64.b64decode(public_key)
-            self._public_key = ed25519.Ed25519PublicKey.from_public_bytes(public_bytes)
+            public_bytes = base64.b64decode(public_key, validate=True)
+            self._public_key = suites.public_key(public_bytes, expected=algorithm)
         except Exception as e:
             raise ValueError(f"Invalid public key: {e}")
 
@@ -113,24 +115,10 @@ class TrustChainVerifier:
                 if now - response.timestamp > self._max_age_seconds:
                     raise ValueError("Response timestamp is too old")
 
-            # Recreate canonical data (must match signer.py format exactly)
-            signature_bytes = base64.b64decode(response.signature)
-            last_error: Exception | None = None
-            for include_sid in (True, False):
-                try:
-                    json_data = _canonical_json_from_response(
-                        response, include_signature_id=include_sid
-                    )
-                    self._public_key.verify(signature_bytes, json_data.encode("utf-8"))
-                    return VerificationResult(
-                        valid=True,
-                        tool_id=response.tool_id,
-                        key_id=self._key_id,
-                    )
-                except Exception as e:
-                    last_error = e
-            raise last_error or ValueError("Verification failed")
-
+            _verify_response(self._public_key, response)
+            return VerificationResult(
+                valid=True, tool_id=response.tool_id, key_id=self._key_id
+            )
         except Exception as e:
             return VerificationResult(
                 valid=False,
@@ -159,14 +147,7 @@ class TrustChainVerifier:
         if key_data.get("type") == "fallback":
             raise ValueError("Cannot verify fallback signatures externally")
 
-        # For Ed25519, we need to derive public key from private
-        if key_data.get("type") == "ed25519":
-            private_bytes = base64.b64decode(key_data["private_key"])
-            private_key = ed25519.Ed25519PrivateKey.from_private_bytes(private_bytes)
-            public_key = private_key.public_key()
-            public_bytes = public_key.public_bytes_raw()
-            public_key_b64 = base64.b64encode(public_bytes).decode("ascii")
-
-            return cls(public_key_b64, key_id=key_data.get("key_id"))
-
-        raise ValueError(f"Unknown key type: {key_data.get('type')}")
+        signer = Signer.from_keys(key_data)
+        return cls(
+            signer.get_public_key(), key_id=signer.key_id, algorithm=signer.algorithm
+        )

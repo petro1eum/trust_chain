@@ -66,6 +66,15 @@ export declare class SignedResponse {
     is_verified: boolean;
     /** Preserved on decoding; declared profiles require the Python verifier. */
     canon?: string | null;
+    alg?: 'ed25519' | 'ed25519+ml-dsa-65' | 'ml-dsa-65' | null;
+    parent_signatures?: string[] | null;
+    signer_role?: string | null;
+    custody?: Record<string, unknown> | null;
+    input_hash?: string | null;
+    parent_signature?: string | null;
+    metadata?: Record<string, unknown> | null;
+    certificate?: Record<string, unknown> | null;
+    tsa_proof?: Record<string, unknown> | null;
     
     constructor(data: {
         tool_id: string;
@@ -76,6 +85,15 @@ export declare class SignedResponse {
         nonce?: string | null;
         is_verified?: boolean;
         canon?: string | null;
+        alg?: 'ed25519' | 'ed25519+ml-dsa-65' | 'ml-dsa-65' | null;
+        parent_signatures?: string[] | null;
+        signer_role?: string | null;
+        custody?: Record<string, unknown> | null;
+        input_hash?: string | null;
+        parent_signature?: string | null;
+        metadata?: Record<string, unknown> | null;
+        certificate?: Record<string, unknown> | null;
+        tsa_proof?: Record<string, unknown> | null;
     });
     
     toDict(): {
@@ -87,6 +105,15 @@ export declare class SignedResponse {
         nonce: string | null;
         is_verified: boolean;
         canon?: string | null;
+        alg?: 'ed25519' | 'ed25519+ml-dsa-65' | 'ml-dsa-65' | null;
+        parent_signatures?: string[] | null;
+        signer_role?: string | null;
+        custody?: Record<string, unknown> | null;
+        input_hash?: string | null;
+        parent_signature?: string | null;
+        metadata?: Record<string, unknown> | null;
+        certificate?: Record<string, unknown> | null;
+        tsa_proof?: Record<string, unknown> | null;
     };
     
     getSignaturePreview(): string;
@@ -127,6 +154,14 @@ declare const _default: {
     TrustChainError: typeof TrustChainError;
     VerificationError: typeof VerificationError;
     TrustChainUtils: typeof TrustChainUtils;
+    TrustChainVerifier: typeof TrustChainVerifier;
 };
 
-export default _default; 
+export default _default;
+
+export declare class TrustChainVerifier {
+    constructor(options: {publicKey?: string; publicKeyUrl?: string});
+    initialize(): Promise<this>;
+    verify(response: SignedResponse | Record<string, unknown>): Promise<boolean>;
+    verifyChain(chain: SignedResponse[]): Promise<boolean>;
+}

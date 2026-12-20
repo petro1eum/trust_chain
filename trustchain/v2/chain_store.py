@@ -57,7 +57,7 @@ def reconstruct_signed_response(record: Dict[str, Any]):
     the canonical bytes byte-for-byte. Returns ``None`` if the record lacks the
     data needed to re-verify the signature.
     """
-    from .signer import SignedResponse
+    from .signer import SignedResponse, signed_extensions
 
     if "response_timestamp" not in record:
         # Pre-3.x records did not persist the exact signed timestamp, so the
@@ -75,20 +75,46 @@ def reconstruct_signed_response(record: Dict[str, Any]):
         parent_signatures=record.get("parent_signatures"),
         metadata=record.get("metadata"),
         certificate=record.get("certificate"),
-        tsa_proof=record.get("tsa_proof"),
+        **signed_extensions(record),
     )
 
 
+def record_verifier(public_key: str | dict[str, str]):
+    """Resolve keys only from the caller's trusted public-key history."""
+    from .verifier import TrustChainVerifier
+
+    if isinstance(public_key, dict):
+        if not public_key:
+            raise ValueError("Trusted signing key history is empty")
+        return {
+            key_id: TrustChainVerifier(key, key_id=key_id, max_age_seconds=None)
+            for key_id, key in public_key.items()
+        }
+    return TrustChainVerifier(public_key, max_age_seconds=None)
+
+
 def verify_record_signature(record: Dict[str, Any], verifier) -> Optional[bool]:
-    """Re-verify a single chain record's Ed25519 signature.
+    """Re-verify a single chain record's signature.
 
     Returns ``True``/``False`` for a verifiable record, or ``None`` when the
     record cannot be reconstructed (and therefore cannot be re-verified).
     """
+    if isinstance(verifier, dict):
+        verifier = verifier.get(record.get("key_id"))
+        if verifier is None:
+            return False
     signed = reconstruct_signed_response(record)
     if signed is None:
         return None
-    return bool(verifier.verify(signed).valid)
+    if verifier.verify(signed).valid:
+        return True
+    # Historical verifiable logs normalized an absent metadata field to {}.
+    # Only the original unmarked Ed25519 bytes are eligible for recovery.
+    if signed.alg is None and signed.metadata == {}:
+        from dataclasses import replace
+
+        return bool(verifier.verify(replace(signed, metadata=None)).valid)
+    return False
 
 
 def _signature_to_op_map(ops: List[dict]) -> dict[str, dict]:
@@ -155,7 +181,7 @@ class ChainStore:
     def commit(
         self,
         tool: str,
-        data: Dict[str, Any],
+        data: Any,
         signature: str,
         signature_id: str,
         nonce: Optional[str] = None,
@@ -168,11 +194,12 @@ class ChainStore:
         metadata: Optional[Dict[str, Any]] = None,
         response_timestamp: Optional[float] = None,
         certificate: Optional[Dict[str, Any]] = None,
+        signed_fields: Optional[dict] = None,
     ) -> Dict[str, Any]:
         """Append a signed operation to the chain (like `git commit`).
 
         ``response_timestamp`` — *exact* float timestamp covered by the
-        Ed25519 signature (see ``SignedResponse.timestamp``). We persist it
+        signature (see ``SignedResponse.timestamp``). We persist it
         separately from the store-level ISO ``timestamp`` so downstream
         consumers (``.tcreceipt`` builders, chain re-verification tools) can
         reconstruct the canonical envelope byte-for-byte. Without this, the
@@ -206,6 +233,7 @@ class ChainStore:
                 metadata=metadata,
                 response_timestamp=response_timestamp,
                 certificate=certificate,
+                signed_fields=signed_fields,
             )
             self._length = self._vlog.length
             self._head = signature
@@ -233,12 +261,14 @@ class ChainStore:
         }
         if parent_signatures is not None:
             record["parent_signatures"] = parent_signatures
-        if metadata:
+        if metadata is not None:
             record["metadata"] = metadata
         if response_timestamp is not None:
             record["response_timestamp"] = float(response_timestamp)
         if certificate is not None:
             record["certificate"] = certificate
+        from .signer import signed_extensions
+        record.update(signed_extensions(signed_fields))
 
         self._storage.store(op_id, record)
         self._head = signature
@@ -302,7 +332,7 @@ class ChainStore:
         ]
         return results[:limit]
 
-    def verify(self, public_key: Optional[str] = None) -> Dict[str, Any]:
+    def verify(self, public_key: Optional[str | dict[str, str]] = None) -> Dict[str, Any]:
         """Verify the integrity of the entire chain (like `git fsck`).
 
         Structural checks (always run):
@@ -310,7 +340,7 @@ class ChainStore:
             an earlier operation in the chain/DAG.
 
         Cryptographic checks (only when ``public_key`` is provided):
-          * each operation's Ed25519 signature is re-verified against the
+          * each operation's signature is re-verified against the
             base64 signer ``public_key`` by reconstructing the canonical
             payload from the stored record. Without a public key the chain
             store has no key material, so signatures are NOT re-verified —
@@ -319,12 +349,12 @@ class ChainStore:
         With VerifiableChainStore/Postgres: O(1) Merkle root comparison plus
         optional per-record signature re-verification.
         """
+        if public_key is not None and not public_key:
+            raise ValueError("Missing trusted signing key")
         if self._vlog:
-            try:
-                return self._vlog.verify(public_key=public_key)  # type: ignore[call-arg,no-any-return]
-            except TypeError:
-                # Backend without signature re-verification support.
-                return self._vlog.verify()  # type: ignore[no-any-return]
+            if public_key is None:
+                return self._vlog.verify()
+            return self._vlog.verify(public_key=public_key)
 
         all_ops = self.log(limit=999999)
         broken = []
@@ -345,11 +375,9 @@ class ChainStore:
         sigs_verified = 0
         sigs_unverifiable = 0
         if public_key:
-            from .verifier import TrustChainVerifier
-
             # Chain records are persistent and may be arbitrarily old; disable
             # the freshness/age window for re-verification.
-            verifier = TrustChainVerifier(public_key, max_age_seconds=None)
+            verifier = record_verifier(public_key)
             for op in all_ops:
                 res = verify_record_signature(op, verifier)
                 if res is True:

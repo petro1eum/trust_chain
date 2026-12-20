@@ -1,10 +1,10 @@
 """Core TrustChain v2 implementation."""
 
 import asyncio
-import base64
 import functools
 import json
 import os
+import tempfile
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Union
 
@@ -22,13 +22,13 @@ from .verifiable_log import VerifiableChainStore
 if TYPE_CHECKING:
     # X.509 PKI / internal CA is a TrustChain Platform (Enterprise) capability.
     # It is imported lazily so the OSS core has no hard dependency on it and
-    # operates with bare Ed25519 public keys by default.
+    # operates with bare signing public keys by default.
     from .x509_pki import AgentCertificate, TrustChainCA
 
 # Message shown when CA/PKI features are used without enable_pki.
 _PKI_ENTERPRISE_MSG = (
     "X.509 CA / certificate issuance is a TrustChain Platform (Enterprise) "
-    "feature. The OSS core operates with bare Ed25519 public keys. "
+    "feature. The OSS core operates with bare signing public keys. "
     "Set TrustChainConfig(enable_pki=True) to run your own CA, or use "
     "TrustChain Platform to issue and verify agent certificates."
 )
@@ -73,55 +73,7 @@ class TrustChain:
         self._used_nonces: list[str] = []
 
     def _load_or_create_signer(self) -> Signer:
-        """Load signer from persistence or create new one.
-
-        Precedence (enterprise, ADR-SEC-002):
-            1. ``config.key_provider`` — KMS/HSM adapter (see ``trustchain.kms``).
-            2. ``config.key_env_var`` — base64 JSON in env var.
-            3. ``config.key_file`` — JSON file on disk.
-            4. fresh ephemeral key (dev/tests).
-        """
-        # (1) Pluggable KeyProvider wins over file/env — enterprise path.
-        provider = self.config.key_provider
-        if provider is not None:
-            # Soft KMS exposes the seed (key held in-process); hard KMS / HSM
-            # raises KeyProviderError on get_seed() — then we delegate signing
-            # to the provider and the seed never enters this process.
-            from trustchain.kms import KeyProviderError
-
-            try:
-                seed = provider.get_seed()
-            except KeyProviderError:
-                return Signer.from_provider(provider)
-            key_data = {
-                "type": "ed25519",
-                "key_id": provider.get_key_id(),
-                "private_key": base64.b64encode(seed).decode("ascii"),
-                "algorithm": "ed25519",
-            }
-            return Signer.from_keys(key_data)
-
-        # Try loading from environment variable
-        if self.config.key_env_var:
-            env_value = os.environ.get(self.config.key_env_var)
-            if env_value:
-                try:
-                    key_data = json.loads(base64.b64decode(env_value).decode())
-                    return Signer.from_keys(key_data)
-                except Exception:
-                    pass  # Fall through to file or new key
-
-        # Try loading from file
-        if self.config.key_file and os.path.exists(self.config.key_file):
-            try:
-                with open(self.config.key_file) as f:
-                    key_data = json.load(f)
-                return Signer.from_keys(key_data)
-            except Exception:
-                pass  # Fall through to new key
-
-        # Create new signer
-        return Signer(self.config.algorithm)
+        return Signer.from_config(self.config)
 
     def _create_storage(self) -> Storage:
         """Create storage backend based on config."""
@@ -221,6 +173,17 @@ class TrustChain:
 
         org = self.config.pki_organization
 
+        from trustchain.signatures import public_algorithm
+
+        def check_ca(ca):
+            raw = ca.certificate.public_key().public_bytes_raw()
+            if public_algorithm(raw) != self.config.pki_ca_algorithm:
+                raise ValueError("Existing CA key differs from pki_ca_algorithm")
+
+        if (root_cert_path.exists() != root_key_path.exists()
+                or int_cert_path.exists() != int_key_path.exists()
+                or (int_cert_path.exists() and not root_cert_path.exists())):
+            raise ValueError("Incomplete CA files, restore the original PKI before signing")
         # 1. Root CA — create or load
         if root_cert_path.exists() and root_key_path.exists():
             self._root_ca = TrustChainCA.load(str(pki_dir), "TrustChain Root CA")
@@ -228,9 +191,11 @@ class TrustChain:
             self._root_ca = TrustChainCA.create_root_ca(
                 name="TrustChain Root CA",
                 organization=org,
+                algorithm=self.config.pki_ca_algorithm,
             )
             self._root_ca.save(str(pki_dir))
 
+        check_ca(self._root_ca)
         # 2. Intermediate CA — create or load
         if int_cert_path.exists() and int_key_path.exists():
             self._intermediate_ca = TrustChainCA.load(
@@ -240,10 +205,12 @@ class TrustChain:
             self._intermediate_ca = self._root_ca.issue_intermediate_ca(
                 name="TrustChain Platform CA",
                 organization=org,
+                algorithm=self.config.pki_ca_algorithm,
             )
             self._intermediate_ca.save(str(pki_dir))
 
         # 3. Issue short-lived agent cert for this session.
+        check_ca(self._intermediate_ca)
         #    Bind the leaf cert to the *signer's* public key so the X.509
         #    identity certifies the key that actually signs ledger entries.
         #    Without ``public_key_b64`` the CA would mint a fresh, unrelated
@@ -308,6 +275,7 @@ class TrustChain:
             capabilities=capabilities,
             validity_hours=validity_hours or self.config.pki_validity_hours,
             organization=self.config.pki_organization,
+            algorithm=self._signer.algorithm,
         )
 
     def spawn_sub_agent(
@@ -353,6 +321,7 @@ class TrustChain:
             capabilities=capabilities,
             validity_hours=validity_hours or self.config.pki_validity_hours,
             organization=self.config.pki_organization,
+            algorithm=self._signer.algorithm,
             parent_serial=self._agent_cert.serial_number,
         )
 
@@ -463,7 +432,8 @@ class TrustChain:
             nonce = self._generate_nonce()
 
         # Sign the response including trust metadata covered by the signature.
-        signed = self._signer.sign(
+        signer = self._signer
+        signed = signer.sign(
             tool_id=tool_id,
             data=data,
             nonce=nonce,
@@ -484,14 +454,15 @@ class TrustChain:
         if self.config.enable_chain:
             self.chain.commit(
                 tool=tool_id,
-                data=data if isinstance(data, dict) else {"value": data},
+                data=signed.data,
                 signature=signed.signature,
                 signature_id=signed.signature_id,
                 nonce=signed.nonce,
                 parent_signature=signed.parent_signature,
                 parent_signatures=signed.parent_signatures,
-                key_id=self._signer.get_key_id(),
-                algorithm=self.config.algorithm,
+                key_id=signer.get_key_id(),
+                algorithm=signer.algorithm,
+                signed_fields=signed.extensions(),
                 latency_ms=latency_ms,
                 session_id=session_id,
                 metadata=metadata,
@@ -873,17 +844,21 @@ class TrustChain:
         if not path:
             raise ValueError("No filepath provided and config.key_file not set")
 
-        key_data = self.export_keys()
-        with open(path, "w") as f:
-            json.dump(key_data, f, indent=2)
-        try:
-            import os as _os
-
-            _os.chmod(path, 0o600)
-        except OSError:
-            pass
-
+        self._save_signer(path, self._signer)
         return path
+
+    @staticmethod
+    def _save_signer(path: str, signer: Signer) -> None:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(signer.export_keys(), stream, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
     def export_public_key(self) -> str:
         """Export public key for external verification.
@@ -897,24 +872,26 @@ class TrustChain:
         """Get unique identifier for current signing key."""
         return self._signer.get_key_id()
 
-    def rotate_keys(self, save: bool = True) -> str:
-        """Rotate to new signing keys.
-
-        Generates a new key pair, invalidating all previous signatures.
-
-        Args:
-            save: If True and key_file is configured, save new keys to file.
-
-        Returns:
-            New key ID
-        """
-        # Create new signer with fresh keys
-        self._signer = Signer(algorithm=self.config.algorithm)
-
-        # Save if configured
+    def rotate_keys(self, save: bool = True, *, algorithm: Optional[str] = None) -> str:
+        """Rotate a local key. Keep the previous public key to verify its history."""
+        if self.config.key_provider is not None or (
+            self.config.key_env_var and self.config.key_env_var in os.environ
+        ):
+            raise ValueError("Rotate managed signing keys at their provider")
+        successor = Signer(self._signer.algorithm if algorithm is None else algorithm)
+        if self.config.enable_pki:
+            cert = self._intermediate_ca.issue_agent_cert(
+                agent_id=self._agent_cert.agent_id,
+                validity_hours=self.config.pki_validity_hours,
+                organization=self.config.pki_organization,
+                public_key_b64=successor.get_public_key(),
+            )
         if save and self.config.key_file:
-            self.save_keys()
-
+            self._save_signer(self.config.key_file, successor)
+        self._signer = successor
+        self.config.algorithm = successor.algorithm
+        if self.config.enable_pki:
+            self._agent_cert = cert
         return self._signer.get_key_id()
 
     # === Marketing-Friendly Class Decorator ===

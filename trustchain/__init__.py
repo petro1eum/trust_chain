@@ -7,7 +7,7 @@ Author: Ed Cherednik (edcherednik@gmail.com)
 Telegram: @EdCher
 """
 
-__version__ = "3.3.0"
+__version__ = "3.4.0rc1"
 __author__ = "Ed Cherednik"
 
 from trustchain.attribution import (

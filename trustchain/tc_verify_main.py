@@ -1,7 +1,7 @@
 """Offline verifier CLI — ``tc-verify``.
 
 Verifies gzip JSONL exports from TrustChain Agent (meta line + operation lines)
-using a base64 Ed25519 public key (same format as ``trustchain_keys.json`` export).
+using a base64 signing public key (same format as ``trustchain_keys.json`` export).
 
 Usage:
     tc-verify chain.jsonl.gz --pubkey "$(cat pubkey.b64)"
@@ -33,13 +33,11 @@ from pathlib import Path
 from typing import Any
 
 from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509 import load_pem_x509_certificate, load_pem_x509_crl
 
 from trustchain import TrustChainVerifier
 from trustchain.v2 import rfc6962
-from trustchain.v2.signer import SignedResponse
+from trustchain.v2.chain_store import reconstruct_signed_response
 
 
 def _http_get(url: str, timeout_s: float = 20.0) -> str:
@@ -132,16 +130,10 @@ def _assert_not_revoked(agent: x509.Certificate, crl_pem: str, *, as_of=None) ->
         )
 
 
-def _leaf_ed25519_raw(agent: x509.Certificate) -> bytes:
-    pk = agent.public_key()
-    if not isinstance(pk, Ed25519PublicKey):
-        raise TypeError(
-            f"Leaf SPKI must be Ed25519 for comparison with --pubkey (got {type(pk).__name__})"
-        )
-    return pk.public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
+def _leaf_raw(agent: x509.Certificate) -> bytes:
+    from trustchain.v2.x509_pki import certificate_public_key
+
+    return certificate_public_key(agent).public_bytes_raw()
 
 
 def _pubkey_arg_bytes(pubkey_b64: str) -> bytes:
@@ -328,7 +320,7 @@ def _run_full_chain(
         sys.exit(EXIT_CRL_REVOKED)
 
     try:
-        raw_leaf = _leaf_ed25519_raw(agent_cert)
+        raw_leaf = _leaf_raw(agent_cert)
         raw_arg = _pubkey_arg_bytes(pubkey_b64)
     except Exception as e:
         print(f"tc-verify: public key handling failed: {e}", file=sys.stderr)
@@ -336,7 +328,7 @@ def _run_full_chain(
 
     if raw_leaf != raw_arg:
         print(
-            "tc-verify: leaf certificate Ed25519 public key does not match --pubkey "
+            "tc-verify: leaf certificate signing public key does not match --pubkey "
             f"(leaf {base64.b64encode(raw_leaf).decode()[:24]}… vs arg {pubkey_b64[:24]}…)",
             file=sys.stderr,
         )
@@ -432,7 +424,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Verify TrustChain chain export (jsonl.gz)")
     p.add_argument("export_file", type=Path, help="Path to trustchain_chain.jsonl.gz")
     p.add_argument(
-        "--pubkey", required=True, help="Base64 Ed25519 public key (32 raw bytes, b64)"
+        "--pubkey", required=True, help="Base64 signing public key"
     )
     p.add_argument(
         "--show-meta",
@@ -442,7 +434,7 @@ def main() -> None:
     p.add_argument(
         "--full-chain",
         action="store_true",
-        help="Verify X.509 chain Root→Intermediate→Agent (+ CRL) and match leaf Ed25519 to --pubkey",
+        help="Verify X.509 chain Root→Intermediate→Agent (+ CRL) and match leaf key to --pubkey",
     )
     p.add_argument(
         "--registry-base",
@@ -604,15 +596,11 @@ def main() -> None:
     n_skip = sum(1 for r in rows if isinstance(r, dict) and r.get("type") == "meta")
     for i, row in enumerate(op_rows):
         try:
-            sr = SignedResponse(
-                tool_id=str(row.get("tool") or row.get("tool_id") or ""),
-                data=row.get("data") if row.get("data") is not None else {},
-                signature=str(row.get("signature") or ""),
-                timestamp=_coerce_timestamp(row),
-                nonce=row.get("nonce"),
-                parent_signature=row.get("parent_signature"),
-                signature_id=str(row.get("signature_id") or ""),
-            )
+            sr = reconstruct_signed_response({
+                **row,
+                "tool": row.get("tool") or row.get("tool_id") or "",
+                "response_timestamp": _coerce_timestamp(row),
+            })
         except Exception as e:
             sig_errors.append(f"line {i + 1}: parse: {e}")
             n_fail += 1

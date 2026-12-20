@@ -17,7 +17,7 @@ Design goals
 1. **No hard fork.** OSS can run with file-based keys; Pro can supply a
    cloud provider; both pass the same ``assert isinstance(..., KeyProvider)``
    contract.
-2. **Seed vs signature boundary.** ``get_seed()`` returns raw Ed25519 seed
+2. **Seed vs signature boundary.** ``get_seed()`` returns the raw signing seed
    bytes for soft-KMS setups (files, env, Vault KV).  ``sign(data)`` is the
    hard-KMS path where the private key **never leaves** the HSM/KMS.
 3. **Audit hooks.** ``export_metadata()`` returns non-secret provenance
@@ -35,6 +35,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+from trustchain import signatures as suites
 
 # ── Protocol / metadata ───────────────────────────────────────────────────────
 
@@ -56,7 +58,7 @@ class KeyProvider(Protocol):
 
     Implementations fall into two categories:
 
-    * **Soft KMS** (file/env/Vault KV): ``get_seed()`` returns 32-byte Ed25519
+    * **Soft KMS** (file/env/Vault KV): ``get_seed()`` returns the configured signing
       private seed; the signer holds the key in-process.
     * **Hard KMS / HSM** (AWS KMS, Azure KeyVault, PKCS#11): ``get_seed()``
       raises ``KeyProviderError``; the signer must call ``sign()`` /
@@ -66,21 +68,21 @@ class KeyProvider(Protocol):
     def get_metadata(self) -> KeyProviderMetadata: ...
 
     def get_public_key(self) -> bytes:
-        """Raw Ed25519 public key (32 bytes)."""
+        """Raw public key for the configured signature profile."""
         ...
 
     def get_key_id(self) -> str: ...
 
     def get_seed(self) -> bytes:
-        """Raw Ed25519 private seed (32 bytes).  Hard-KMS impls raise."""
+        """Raw private seed for the configured signature profile.  Hard-KMS impls raise."""
         ...
 
     def sign(self, data: bytes) -> bytes:
-        """Produce Ed25519 signature over ``data``.  Hard-KMS path."""
+        """Produce a profile signature over ``data``.  Hard-KMS path."""
         ...
 
     def verify(self, data: bytes, signature: bytes) -> bool:
-        """Verify Ed25519 signature.  Always available, even for hard-KMS."""
+        """Verify the profile signature.  Always available, even for hard-KMS."""
         ...
 
 
@@ -88,39 +90,25 @@ class KeyProviderError(Exception):
     pass
 
 
-# ── Default in-process Ed25519 signer (shared helper) ─────────────────────────
-
-
-def _signer_from_seed(seed: bytes):
+def _signer_from_seed(seed: bytes, algorithm: str = suites.ED):
     try:
-        from cryptography.hazmat.primitives.asymmetric import ed25519
-    except ImportError as e:  # pragma: no cover
-        raise KeyProviderError("cryptography package is required") from e
-    if len(seed) != 32:
-        raise KeyProviderError(f"Ed25519 seed must be 32 bytes, got {len(seed)}")
-    return ed25519.Ed25519PrivateKey.from_private_bytes(seed)
+        return suites.from_seed(algorithm, seed)
+    except ValueError as exc:
+        raise KeyProviderError(str(exc)) from exc
 
 
 def _raw_pub(priv) -> bytes:
-    from cryptography.hazmat.primitives import serialization
-
-    return priv.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
+    return priv.public_key().public_bytes_raw()
 
 
-def _raw_priv(priv) -> bytes:
-    from cryptography.hazmat.primitives import serialization
-
-    return priv.private_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PrivateFormat.Raw,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-
-
-# ── LocalFileKeyProvider ─────────────────────────────────────────────────────
+def _stored_algorithm(data: dict) -> str:
+    try:
+        name = suites.algorithm(data.get("algorithm", suites.ED))
+    except ValueError as exc:
+        raise KeyProviderError("unsupported algorithm") from exc
+    if data.get("type", name) != name:
+        raise KeyProviderError("Key type and algorithm disagree")
+    return name
 
 
 class LocalFileKeyProvider:
@@ -140,7 +128,8 @@ class LocalFileKeyProvider:
     ``TrustChainConfig.key_file`` behaviour.
     """
 
-    def __init__(self, path: str | os.PathLike, *, auto_create: bool = True) -> None:
+    def __init__(self, path: str | os.PathLike, *, auto_create: bool = True, algorithm: str | None = None) -> None:
+        self._algorithm = None if algorithm is None else suites.algorithm(algorithm)
         self._path = Path(path).expanduser()
         self._auto_create = auto_create
         self._load_or_create()
@@ -148,48 +137,38 @@ class LocalFileKeyProvider:
     def _load_or_create(self) -> None:
         if self._path.exists():
             data = json.loads(self._path.read_text("utf-8"))
-            if data.get("algorithm", "ed25519") != "ed25519":
-                raise KeyProviderError(f"unsupported algorithm in {self._path}")
+            name = _stored_algorithm(data)
+            if self._algorithm is not None and self._algorithm != name:
+                raise KeyProviderError("Key file algorithm mismatch")
+            self._algorithm = name
             self._key_id = data.get("key_id") or str(uuid.uuid4())
             self._seed = base64.b64decode(data["private_key"])
             self._created_at = float(data.get("created_at", time.time()))
         else:
             if not self._auto_create:
                 raise KeyProviderError(f"key file not found: {self._path}")
-            try:
-                from cryptography.hazmat.primitives.asymmetric import ed25519
-            except ImportError as e:  # pragma: no cover
-                raise KeyProviderError("cryptography package is required") from e
-            priv = ed25519.Ed25519PrivateKey.generate()
-            self._seed = _raw_priv(priv)
+            self._algorithm = self._algorithm or suites.ED
+            self._seed = suites.generate(self._algorithm).private_bytes_raw()
             self._key_id = str(uuid.uuid4())
             self._created_at = time.time()
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(
-                json.dumps(
-                    {
-                        "type": "ed25519",
-                        "key_id": self._key_id,
-                        "private_key": base64.b64encode(self._seed).decode("ascii"),
-                        "algorithm": "ed25519",
-                        "created_at": self._created_at,
-                    },
-                    indent=2,
-                ),
-                "utf-8",
-            )
-            try:
-                self._path.chmod(0o600)
-            except OSError:
-                pass
-        self._priv = _signer_from_seed(self._seed)
+            fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({
+                    "type": self._algorithm,
+                    "key_id": self._key_id,
+                    "private_key": base64.b64encode(self._seed).decode("ascii"),
+                    "algorithm": self._algorithm,
+                    "created_at": self._created_at,
+                }, handle, indent=2)
+        self._priv = _signer_from_seed(self._seed, self._algorithm)
         self._pub_raw = _raw_pub(self._priv)
 
     def get_metadata(self) -> KeyProviderMetadata:
         return KeyProviderMetadata(
             provider="local-file",
             key_id=self._key_id,
-            algorithm="ed25519",
+            algorithm=self._algorithm,
             uri=str(self._path),
             created_at=self._created_at,
         )
@@ -208,9 +187,7 @@ class LocalFileKeyProvider:
 
     def verify(self, data: bytes, signature: bytes) -> bool:
         try:
-            from cryptography.hazmat.primitives.asymmetric import ed25519
-
-            pub = ed25519.Ed25519PublicKey.from_public_bytes(self._pub_raw)
+            pub = self._priv.public_key()
             pub.verify(signature, data)
             return True
         except Exception:
@@ -241,19 +218,18 @@ class EnvVarKeyProvider:
             data = json.loads(base64.b64decode(raw).decode("utf-8"))
         except Exception as e:
             raise KeyProviderError(f"invalid base64/JSON in ${env_var}: {e}") from e
-        if data.get("algorithm", "ed25519") != "ed25519":
-            raise KeyProviderError(f"unsupported algorithm in ${env_var}")
+        self._algorithm = _stored_algorithm(data)
         self._key_id = data.get("key_id") or str(uuid.uuid4())
         self._seed = base64.b64decode(data["private_key"])
         self._created_at = float(data.get("created_at", time.time()))
-        self._priv = _signer_from_seed(self._seed)
+        self._priv = _signer_from_seed(self._seed, self._algorithm)
         self._pub_raw = _raw_pub(self._priv)
 
     def get_metadata(self) -> KeyProviderMetadata:
         return KeyProviderMetadata(
             provider="env-var",
             key_id=self._key_id,
-            algorithm="ed25519",
+            algorithm=self._algorithm,
             uri=f"env:{self._env_var}",
             created_at=self._created_at,
         )
@@ -272,9 +248,7 @@ class EnvVarKeyProvider:
 
     def verify(self, data: bytes, signature: bytes) -> bool:
         try:
-            from cryptography.hazmat.primitives.asymmetric import ed25519
-
-            pub = ed25519.Ed25519PublicKey.from_public_bytes(self._pub_raw)
+            pub = self._priv.public_key()
             pub.verify(signature, data)
             return True
         except Exception:
