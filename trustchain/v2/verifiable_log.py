@@ -292,6 +292,7 @@ class VerifiableChainStore:
             if certificate is not None:
                 record["certificate"] = certificate
             from .signer import signed_extensions
+
             record.update(signed_extensions(signed_fields))
 
             # 1. Append to chain.log (source of truth)
@@ -451,9 +452,15 @@ class VerifiableChainStore:
         if not leaves and not self._length and not stored:
             computed, method = stored, "empty_chain"
         elif rfc:
-            computed, method = rfc6962.merkle_tree_hash(leaves).hex(), "rfc6962_merkle_root"
+            computed, method = (
+                rfc6962.merkle_tree_hash(leaves).hex(),
+                "rfc6962_merkle_root",
+            )
         else:
-            computed, method = MerkleTree.from_leaves(leaves).root, "merkle_root_comparison"
+            computed, method = (
+                MerkleTree.from_leaves(leaves).root,
+                "merkle_root_comparison",
+            )
         return {
             "valid": computed == stored and len(leaves) == self._length and not invalid,
             "length": len(leaves),

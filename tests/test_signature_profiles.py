@@ -16,9 +16,11 @@ from trustchain import (
     TrustChainConfig,
     TrustChainVerifier,
     build_receipt,
-    verify_receipt,
 )
 from trustchain import signatures as suites
+from trustchain import (
+    verify_receipt,
+)
 from trustchain.kms import EnvVarKeyProvider, LocalFileKeyProvider
 from trustchain.v2.signer import Signer
 from trustchain.v2.x509_pki import TrustChainCA, certificate_public_key

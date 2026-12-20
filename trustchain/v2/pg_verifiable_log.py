@@ -353,6 +353,7 @@ class PostgresVerifiableChainStore:
                     if certificate is not None:
                         record["certificate"] = certificate
                     from .signer import signed_extensions
+
                     record.update(signed_extensions(signed_fields))
                     record_json = json.dumps(record, sort_keys=True, default=str)
                     leaf_hash = hash_data(record_json)

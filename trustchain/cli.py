@@ -662,7 +662,9 @@ def export_key(
     try:
         from trustchain.v2.signer import Signer
 
-        signer = Signer.from_keys(json.loads(key_file.read_text())) if key_file else Signer()
+        signer = (
+            Signer.from_keys(json.loads(key_file.read_text())) if key_file else Signer()
+        )
         public_key = signer.get_public_key()
         key_id = signer.get_key_id()
 
@@ -687,9 +689,12 @@ def export_key(
             from trustchain import signatures as suites
 
             if signer.algorithm == suites.HYBRID:
-                raise ValueError("Use JSON or raw base64 for the two-key hybrid profile")
+                raise ValueError(
+                    "Use JSON or raw base64 for the two-key hybrid profile"
+                )
             result = signer._public_key.public_bytes(
-                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
             ).decode("ascii")
         else:
             console.print(f"[red]Unknown format: {format}[/red]")

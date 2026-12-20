@@ -180,10 +180,14 @@ class TrustChain:
             if public_algorithm(raw) != self.config.pki_ca_algorithm:
                 raise ValueError("Existing CA key differs from pki_ca_algorithm")
 
-        if (root_cert_path.exists() != root_key_path.exists()
-                or int_cert_path.exists() != int_key_path.exists()
-                or (int_cert_path.exists() and not root_cert_path.exists())):
-            raise ValueError("Incomplete CA files, restore the original PKI before signing")
+        if (
+            root_cert_path.exists() != root_key_path.exists()
+            or int_cert_path.exists() != int_key_path.exists()
+            or (int_cert_path.exists() and not root_cert_path.exists())
+        ):
+            raise ValueError(
+                "Incomplete CA files, restore the original PKI before signing"
+            )
         # 1. Root CA — create or load
         if root_cert_path.exists() and root_key_path.exists():
             self._root_ca = TrustChainCA.load(str(pki_dir), "TrustChain Root CA")

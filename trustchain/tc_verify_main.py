@@ -423,9 +423,7 @@ def _compute_merkle_root(op_rows: list[dict]) -> str | None:
 def main() -> None:
     p = argparse.ArgumentParser(description="Verify TrustChain chain export (jsonl.gz)")
     p.add_argument("export_file", type=Path, help="Path to trustchain_chain.jsonl.gz")
-    p.add_argument(
-        "--pubkey", required=True, help="Base64 signing public key"
-    )
+    p.add_argument("--pubkey", required=True, help="Base64 signing public key")
     p.add_argument(
         "--show-meta",
         action="store_true",
@@ -596,11 +594,13 @@ def main() -> None:
     n_skip = sum(1 for r in rows if isinstance(r, dict) and r.get("type") == "meta")
     for i, row in enumerate(op_rows):
         try:
-            sr = reconstruct_signed_response({
-                **row,
-                "tool": row.get("tool") or row.get("tool_id") or "",
-                "response_timestamp": _coerce_timestamp(row),
-            })
+            sr = reconstruct_signed_response(
+                {
+                    **row,
+                    "tool": row.get("tool") or row.get("tool_id") or "",
+                    "response_timestamp": _coerce_timestamp(row),
+                }
+            )
         except Exception as e:
             sig_errors.append(f"line {i + 1}: parse: {e}")
             n_fail += 1

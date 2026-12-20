@@ -258,7 +258,9 @@ class Receipt:
             # Still run the signature check; caller may want the detail.
 
         # ---- 3. Signature ---- #
-        signature_ok = _verify_envelope_signature(self.envelope, pk_b64, errors, self.key.get("algorithm", "ed25519"))
+        signature_ok = _verify_envelope_signature(
+            self.envelope, pk_b64, errors, self.key.get("algorithm", "ed25519")
+        )
 
         # An optional copy preserves Python float spelling in other runtimes.
         # It never replaces verification of the signed envelope itself here.
@@ -466,7 +468,8 @@ def build_receipt(
         summary=_derive_summary(envelope),
         signed_payload_base64=(
             base64.b64encode(_canonical_envelope_bytes(envelope)).decode("ascii")
-            if name != suites.ED else None
+            if name != suites.ED
+            else None
         ),
     )
     return receipt
@@ -560,7 +563,11 @@ def _verify_envelope_signature(
     try:
         public_bytes = base64.b64decode(public_key_b64, validate=True)
         pk = suites.public_key(public_bytes, expected=suites.algorithm(algorithm))
-        versions = suites.signature_versions(suites.public_algorithm(public_bytes), envelope.get("alg"), envelope.get("signature_id"))
+        versions = suites.signature_versions(
+            suites.public_algorithm(public_bytes),
+            envelope.get("alg"),
+            envelope.get("signature_id"),
+        )
         sig_bytes = base64.b64decode(envelope.get("signature", ""), validate=True)
     except Exception as exc:
         errors.append(f"signature verification failed: {exc}")

@@ -128,7 +128,13 @@ class LocalFileKeyProvider:
     ``TrustChainConfig.key_file`` behaviour.
     """
 
-    def __init__(self, path: str | os.PathLike, *, auto_create: bool = True, algorithm: str | None = None) -> None:
+    def __init__(
+        self,
+        path: str | os.PathLike,
+        *,
+        auto_create: bool = True,
+        algorithm: str | None = None,
+    ) -> None:
         self._algorithm = None if algorithm is None else suites.algorithm(algorithm)
         self._path = Path(path).expanduser()
         self._auto_create = auto_create
@@ -154,13 +160,17 @@ class LocalFileKeyProvider:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({
-                    "type": self._algorithm,
-                    "key_id": self._key_id,
-                    "private_key": base64.b64encode(self._seed).decode("ascii"),
-                    "algorithm": self._algorithm,
-                    "created_at": self._created_at,
-                }, handle, indent=2)
+                json.dump(
+                    {
+                        "type": self._algorithm,
+                        "key_id": self._key_id,
+                        "private_key": base64.b64encode(self._seed).decode("ascii"),
+                        "algorithm": self._algorithm,
+                        "created_at": self._created_at,
+                    },
+                    handle,
+                    indent=2,
+                )
         self._priv = _signer_from_seed(self._seed, self._algorithm)
         self._pub_raw = _raw_pub(self._priv)
 

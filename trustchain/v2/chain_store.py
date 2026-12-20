@@ -268,6 +268,7 @@ class ChainStore:
         if certificate is not None:
             record["certificate"] = certificate
         from .signer import signed_extensions
+
         record.update(signed_extensions(signed_fields))
 
         self._storage.store(op_id, record)
@@ -332,7 +333,9 @@ class ChainStore:
         ]
         return results[:limit]
 
-    def verify(self, public_key: Optional[str | dict[str, str]] = None) -> Dict[str, Any]:
+    def verify(
+        self, public_key: Optional[str | dict[str, str]] = None
+    ) -> Dict[str, Any]:
         """Verify the integrity of the entire chain (like `git fsck`).
 
         Structural checks (always run):

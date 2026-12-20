@@ -225,10 +225,15 @@ class TrustChainCA:
             int_public = suites.public_key(raw, expected=algorithm)
             int_key = None
         else:
-            int_key = suites.generate(_ca_algorithm(
-                suites.public_algorithm(self.certificate.public_key().public_bytes_raw())
-                if algorithm is None else algorithm
-            ))
+            int_key = suites.generate(
+                _ca_algorithm(
+                    suites.public_algorithm(
+                        self.certificate.public_key().public_bytes_raw()
+                    )
+                    if algorithm is None
+                    else algorithm
+                )
+            )
             int_public = int_key.public_key()
 
         ou = "Org Intermediate CA" if org_id else "AI Platform"
