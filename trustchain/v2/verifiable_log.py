@@ -225,7 +225,7 @@ class VerifiableChainStore:
     def append(
         self,
         tool: str,
-        data: Dict[str, Any],
+        data: Any,
         signature: str,
         signature_id: str = "",
         parent_hash: Optional[str] = None,
@@ -238,6 +238,7 @@ class VerifiableChainStore:
         response_timestamp: Optional[float] = None,
         certificate: Optional[Dict[str, Any]] = None,
         parent_signatures: Optional[list] = None,
+        signed_fields: Optional[dict] = None,
     ) -> dict:
         """Append an operation to the verifiable log.
 
@@ -281,7 +282,7 @@ class VerifiableChainStore:
                 "latency_ms": latency_ms,
                 "session_id": session_id,
                 "nonce": nonce,
-                "metadata": metadata or {},
+                "metadata": metadata,
             }
             record["parent_signature"] = signed_parent
             if parent_signatures is not None:
@@ -290,6 +291,9 @@ class VerifiableChainStore:
                 record["response_timestamp"] = float(response_timestamp)
             if certificate is not None:
                 record["certificate"] = certificate
+            from .signer import signed_extensions
+
+            record.update(signed_extensions(signed_fields))
 
             # 1. Append to chain.log (source of truth)
             record_json = json.dumps(record, sort_keys=True, default=str)
@@ -423,52 +427,50 @@ class VerifiableChainStore:
     # Cryptographic Verification
     # ══════════════════════════════════════════════════════════════
 
-    def verify(self) -> dict:
-        """Verify chain integrity — O(1) Merkle root comparison.
+    def verify(self, public_key: str | dict[str, str] | None = None) -> dict:
+        """Recompute the Merkle root and check signatures in the same pass."""
+        from .chain_store import record_verifier, verify_record_signature
 
-        Recomputes Merkle root from chain.log and compares to stored HEAD.
-        If they match, the entire chain is intact.
-        """
-        if self._length == 0:
-            return {
-                "valid": True,
-                "length": 0,
-                "root": None,
-                "method": "empty_chain",
-                "verified_at": datetime.now(timezone.utc).isoformat(),
-            }
-
-        stored_root = self._load_head()
-
-        if self._scheme == MERKLE_SCHEME_RFC6962:
-            # Recompute the RFC 6962 root from chain.log (source of truth); it
-            # commits to the leaf count, so truncation/rewrite is detected.
-            leaves = [rj.encode("utf-8") for rj in self._iter_log_records()]
-            computed_root = rfc6962.merkle_tree_hash(leaves).hex()
-            return {
-                "valid": computed_root == stored_root,
-                "length": len(leaves),
-                "stored_root": stored_root,
-                "computed_root": computed_root,
-                "method": "rfc6962_merkle_root",
-                "verified_at": datetime.now(timezone.utc).isoformat(),
-            }
-
-        # Recompute leaf hashes from chain.log (source of truth)
-        recomputed_leaves = []
-        for record_json in self._iter_log_records():
-            recomputed_leaves.append(hash_data(record_json))
-
-        recomputed_tree = MerkleTree.from_leaves(list(recomputed_leaves))
-
-        valid = recomputed_tree.root == stored_root
-
+        verifier = record_verifier(public_key) if public_key is not None else None
+        stored = self._load_head()
+        verified = unavailable = 0
+        invalid = []
+        leaves = []
+        rfc = self._scheme == MERKLE_SCHEME_RFC6962
+        for line in self._iter_log_records():
+            leaves.append(line.encode("utf-8") if rfc else hash_data(line))
+            if verifier is None:
+                continue
+            record = json.loads(line)
+            ok = verify_record_signature(record, verifier)
+            if ok is None:
+                unavailable += 1
+            elif ok:
+                verified += 1
+            else:
+                invalid.append({"id": record.get("id"), "error": "invalid_signature"})
+        if not leaves and not self._length and not stored:
+            computed, method = stored, "empty_chain"
+        elif rfc:
+            computed, method = (
+                rfc6962.merkle_tree_hash(leaves).hex(),
+                "rfc6962_merkle_root",
+            )
+        else:
+            computed, method = (
+                MerkleTree.from_leaves(leaves).root,
+                "merkle_root_comparison",
+            )
         return {
-            "valid": valid,
-            "length": len(recomputed_leaves),
-            "stored_root": stored_root,
-            "computed_root": recomputed_tree.root,
-            "method": "merkle_root_comparison",
+            "valid": computed == stored and len(leaves) == self._length and not invalid,
+            "length": len(leaves),
+            "stored_root": stored,
+            "computed_root": computed,
+            "method": method,
+            "signatures_checked": verifier is not None,
+            "signatures_verified": verified,
+            "signatures_unverifiable": unavailable,
+            "invalid_signatures": invalid,
             "verified_at": datetime.now(timezone.utc).isoformat(),
         }
 

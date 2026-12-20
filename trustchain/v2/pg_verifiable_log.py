@@ -270,7 +270,7 @@ class PostgresVerifiableChainStore:
     def append(
         self,
         tool: str,
-        data: dict[str, Any],
+        data: Any,
         signature: str,
         signature_id: str = "",
         parent_hash: str | None = None,
@@ -283,6 +283,7 @@ class PostgresVerifiableChainStore:
         response_timestamp: float | None = None,
         certificate: dict[str, Any] | None = None,
         parent_signatures: list[str] | None = None,
+        signed_fields: dict | None = None,
     ) -> dict:
         """Append an operation to the verifiable log (PG transactional).
 
@@ -339,7 +340,7 @@ class PostgresVerifiableChainStore:
                         "latency_ms": latency_ms,
                         "session_id": session_id,
                         "nonce": nonce,
-                        "metadata": metadata or {},
+                        "metadata": metadata,
                     }
                     # Persist the signer's actual parent linkage so the
                     # signature can be re-verified later (parent_hash above may
@@ -351,6 +352,9 @@ class PostgresVerifiableChainStore:
                         record["response_timestamp"] = float(response_timestamp)
                     if certificate is not None:
                         record["certificate"] = certificate
+                    from .signer import signed_extensions
+
+                    record.update(signed_extensions(signed_fields))
                     record_json = json.dumps(record, sort_keys=True, default=str)
                     leaf_hash = hash_data(record_json)
 
@@ -501,7 +505,7 @@ class PostgresVerifiableChainStore:
     # Cryptographic verification
     # ══════════════════════════════════════════════════════════════
 
-    def verify(self, public_key: str | None = None) -> dict:
+    def verify(self, public_key: str | dict[str, str] | None = None) -> dict:
         """Recompute integrity and optional signatures in one bounded snapshot.
 
         Every record is hashed (and, when requested, signature-checked). A cached
@@ -512,11 +516,10 @@ class PostgresVerifiableChainStore:
         sigs_verified = sigs_unverifiable = 0
         invalid_signatures: list[dict] = []
         verifier = None
-        if public_key:
-            from .chain_store import verify_record_signature
-            from .verifier import TrustChainVerifier
+        if public_key is not None:
+            from .chain_store import record_verifier, verify_record_signature
 
-            verifier = TrustChainVerifier(public_key, max_age_seconds=None)
+            verifier = record_verifier(public_key)
         with pool.connection() as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             with conn.cursor() as cur:

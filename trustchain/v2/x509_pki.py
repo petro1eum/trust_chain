@@ -48,11 +48,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
-    Ed25519PublicKey,
-)
 from cryptography.x509.oid import NameOID
+
+from trustchain import signatures as suites
 
 # ── Custom OIDs for AI Agent metadata ──
 # Using Private Enterprise Number (PEN) space: 1.3.6.1.4.1.99999.x
@@ -65,6 +63,30 @@ OID_TOOL_VERSIONS = x509.ObjectIdentifier(f"{AI_OID_BASE}.3")
 OID_AGENT_CAPABILITIES = x509.ObjectIdentifier(f"{AI_OID_BASE}.4")
 OID_PARENT_AGENT_SERIAL = x509.ObjectIdentifier(f"{AI_OID_BASE}.5")
 OID_ORG_ID = x509.ObjectIdentifier(f"{AI_OID_BASE}.6")
+OID_HYBRID_ED25519 = x509.ObjectIdentifier(f"{AI_OID_BASE}.7")
+
+
+def certificate_public_key(cert: x509.Certificate) -> Any:
+    """Get the entire certified key. A hybrid leaf requires both public keys."""
+    key = cert.public_key()
+    raw = key.public_bytes_raw()
+    primary = suites.public_key(raw)
+    if type(primary) is not type(key):
+        raise ValueError("Unsupported certificate public key")
+    try:
+        extra = cert.extensions.get_extension_for_oid(OID_HYBRID_ED25519)
+    except x509.ExtensionNotFound:
+        return key
+    if not extra.critical or suites.public_algorithm(raw) != suites.ML:
+        raise ValueError("Invalid hybrid certificate profile")
+    return suites.public_key(extra.value.value + raw, expected=suites.HYBRID)
+
+
+def _ca_algorithm(algorithm: str) -> str:
+    name = suites.algorithm(algorithm)
+    if name == suites.HYBRID:
+        raise ValueError("Hybrid signing is supported only on agent leaves")
+    return name
 
 
 def _is_ca_certificate(cert: x509.Certificate) -> bool:
@@ -105,7 +127,7 @@ class TrustChainCA:
     def __init__(
         self,
         name: str,
-        private_key: Optional[Ed25519PrivateKey],
+        private_key: Optional[Any],
         certificate: x509.Certificate,
         parent: Optional["TrustChainCA"] = None,
     ):
@@ -126,13 +148,14 @@ class TrustChainCA:
         organization: str = "TrustChain",
         validity_days: int = 3650,
         path_length: int = 2,
+        algorithm: str = suites.ED,
     ) -> "TrustChainCA":
         """Create a self-signed Root Certificate Authority.
 
         The Root CA is the absolute source of trust.
         Typically created once by the CISO and stored securely.
         """
-        private_key = Ed25519PrivateKey.generate()
+        private_key = suites.generate(_ca_algorithm(algorithm))
         public_key = private_key.public_key()
 
         subject = issuer = x509.Name(
@@ -174,7 +197,7 @@ class TrustChainCA:
                 x509.SubjectKeyIdentifier.from_public_key(public_key),
                 critical=False,
             )
-            .sign(private_key, algorithm=None)  # Ed25519 doesn't need hash
+            .sign(private_key, algorithm=None)
         )
 
         return cls(name=name, private_key=private_key, certificate=cert)
@@ -187,6 +210,7 @@ class TrustChainCA:
         path_length: int = 0,
         public_key_b64: Optional[str] = None,
         org_id: Optional[str] = None,
+        algorithm: Optional[str] = None,
     ) -> "TrustChainCA":
         """Issue an Intermediate CA certificate, signed by this CA.
 
@@ -195,12 +219,21 @@ class TrustChainCA:
         """
         import base64
 
-        if public_key_b64:
-            raw = base64.b64decode(public_key_b64)
-            int_public = Ed25519PublicKey.from_public_bytes(raw)
+        if public_key_b64 is not None:
+            raw = base64.b64decode(public_key_b64, validate=True)
+            _ca_algorithm(suites.public_algorithm(raw))
+            int_public = suites.public_key(raw, expected=algorithm)
             int_key = None
         else:
-            int_key = Ed25519PrivateKey.generate()
+            int_key = suites.generate(
+                _ca_algorithm(
+                    suites.public_algorithm(
+                        self.certificate.public_key().public_bytes_raw()
+                    )
+                    if algorithm is None
+                    else algorithm
+                )
+            )
             int_public = int_key.public_key()
 
         ou = "Org Intermediate CA" if org_id else "AI Platform"
@@ -280,6 +313,7 @@ class TrustChainCA:
         organization: str = "TrustChain",
         parent_serial: Optional[int] = None,
         public_key_b64: Optional[str] = None,
+        algorithm: Optional[str] = None,
     ) -> "AgentCertificate":
         """Issue a short-lived X.509 certificate for an AI agent.
 
@@ -307,7 +341,7 @@ class TrustChainCA:
             validity_hours: How long cert is valid (default 1hr)
             organization: Organization name
             parent_serial: Serial number of parent agent cert (sub-agent)
-            public_key_b64: Optional base64-encoded raw Ed25519 public key.
+            public_key_b64: Optional base64-encoded raw TrustChain signing public key.
                 When provided, the private key stays outside the CA / Platform.
 
         Returns:
@@ -318,14 +352,19 @@ class TrustChainCA:
                 "This CA certificate is held in verify-only mode (external private key); "
                 "cannot issue child certificates from the platform."
             )
-        agent_key: Optional[Ed25519PrivateKey]
-        if public_key_b64:
-            public_key_bytes = base64.b64decode(public_key_b64)
-            agent_public = Ed25519PublicKey.from_public_bytes(public_key_bytes)
+        agent_key: Optional[Any]
+        if public_key_b64 is not None:
+            public_key_bytes = base64.b64decode(public_key_b64, validate=True)
+            agent_public = suites.public_key(public_key_bytes, expected=algorithm)
             agent_key = None
         else:
-            agent_key = Ed25519PrivateKey.generate()
+            agent_key = suites.generate(suites.ED if algorithm is None else algorithm)
             agent_public = agent_key.public_key()
+
+        secondary = None
+        if isinstance(agent_public, suites.HybridPublicKey):
+            secondary = agent_public.classical.public_bytes_raw()
+            agent_public = agent_public.pq
 
         subject = x509.Name(
             [
@@ -377,6 +416,12 @@ class TrustChainCA:
             )
         )
 
+        # A critical extension prevents generic PKIX clients from silently
+        # reducing this TrustChain-specific profile to the primary key.
+        if secondary is not None:
+            builder = builder.add_extension(
+                x509.UnrecognizedExtension(OID_HYBRID_ED25519, secondary), critical=True
+            )
         # Add custom AI OIDs as extensions
         if model_hash:
             builder = builder.add_extension(
@@ -672,7 +717,7 @@ class AgentCertificate:
     def __init__(
         self,
         certificate: x509.Certificate,
-        private_key: Optional[Ed25519PrivateKey] = None,
+        private_key: Optional[Any] = None,
         issuer_ca: Optional[TrustChainCA] = None,
         serial: Optional[int] = None,
     ):
@@ -844,7 +889,7 @@ class AgentCertificate:
     def verify_signature(self, data: bytes, signature: bytes) -> bool:
         """Verify a signature against this agent's public key."""
         try:
-            self._certificate.public_key().verify(signature, data)
+            certificate_public_key(self._certificate).verify(signature, data)
             return True
         except Exception:
             return False

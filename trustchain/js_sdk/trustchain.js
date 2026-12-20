@@ -23,6 +23,11 @@ class VerificationError extends TrustChainError {
     }
 }
 
+const optionalSignedFields = [
+    'parent_signature', 'parent_signatures', 'metadata', 'certificate', 'tsa_proof',
+    'signer_role', 'custody', 'input_hash', 'alg', 'canon'
+];
+
 class SignedResponse {
     /**
      * Represents a cryptographically signed tool response.
@@ -32,11 +37,13 @@ class SignedResponse {
         this.data = data.data;
         this.signature = data.signature;
         this.signature_id = data.signature_id || '';
-        this.timestamp = data.timestamp || Date.now() / 1000;
-        this.nonce = data.nonce || null;
+        this.timestamp = data.timestamp ?? Date.now() / 1000;
+        this.nonce = data.nonce ?? null;
         this.is_verified = data.is_verified || false;
         // Retain the signed selector even when this verifier cannot interpret it.
-        if (data.canon !== undefined) this.canon = data.canon;
+        for (const field of optionalSignedFields) {
+            if (data[field] !== undefined) this[field] = data[field];
+        }
     }
 
     /**
@@ -52,7 +59,9 @@ class SignedResponse {
             nonce: this.nonce,
             is_verified: this.is_verified
         };
-        if (this.canon !== undefined) result.canon = this.canon;
+        for (const field of optionalSignedFields) {
+            if (this[field] !== undefined) result[field] = this[field];
+        }
         return result;
     }
 
@@ -399,7 +408,7 @@ class TrustChainClient {
 /**
  * TrustChainVerifier - Standalone signature verification without server.
  * 
- * Uses Web Crypto API (browser) or Node.js crypto for Ed25519 verification.
+ * Uses the shared WebCrypto receipt verifier.
  * 
  * @example
  * const verifier = new TrustChainVerifier({ publicKey: 'base64_ed25519_key' });
@@ -410,14 +419,12 @@ class TrustChainVerifier {
      * Create a standalone verifier.
      * 
      * @param {Object} options - Configuration
-     * @param {string} options.publicKey - Base64-encoded Ed25519 public key
+     * @param {string} options.publicKey - Base64-encoded signing public key
      * @param {string} options.publicKeyUrl - URL to fetch public key from
      */
     constructor(options = {}) {
         this.publicKey = options.publicKey || null;
         this.publicKeyUrl = options.publicKeyUrl || null;
-        this._cryptoKey = null;
-        this._isNodeJS = typeof window === 'undefined';
     }
 
     /**
@@ -428,9 +435,6 @@ class TrustChainVerifier {
             await this._fetchPublicKey();
         }
 
-        if (this.publicKey) {
-            await this._importPublicKey();
-        }
 
         return this;
     }
@@ -442,7 +446,7 @@ class TrustChainVerifier {
      * @returns {Promise<boolean>} True if signature is valid
      */
     async verify(signedResponse) {
-        if (!this._cryptoKey && !this.publicKey) {
+        if (!this.publicKey) {
             throw new TrustChainError('Verifier not initialized. Call initialize() first or provide publicKey.');
         }
 
@@ -451,33 +455,10 @@ class TrustChainVerifier {
             return false;
         }
 
-        if (!this._cryptoKey) {
-            await this._importPublicKey();
-        }
-
         try {
-            // Recreate canonical data as Python does
-            const canonicalData = {
-                tool_id: signedResponse.tool_id,
-                data: signedResponse.data,
-                timestamp: signedResponse.timestamp,
-                nonce: signedResponse.nonce,
-                parent_signature: signedResponse.parent_signature || null
-            };
-
-            // Serialize with sorted keys (matching Python's sort_keys=True)
-            const jsonData = this._canonicalStringify(canonicalData);
-            const dataBytes = new TextEncoder().encode(jsonData);
-
-            // Decode signature from base64
-            const signatureBytes = this._base64ToArrayBuffer(signedResponse.signature);
-
-            // Verify signature
-            if (this._isNodeJS) {
-                return this._verifyNodeJS(dataBytes, signatureBytes);
-            } else {
-                return await this._verifyBrowser(dataBytes, signatureBytes);
-            }
+            const {buildReceipt, verifyReceipt} = await import('./receipt.mjs');
+            const receipt = buildReceipt(signedResponse, this.publicKey);
+            return (await verifyReceipt(receipt, {expectedPublicKeyB64: this.publicKey})).valid;
         } catch (error) {
             console.warn('Verification failed:', error.message);
             return false;
@@ -527,104 +508,13 @@ class TrustChainVerifier {
         try {
             const response = await fetch(this.publicKeyUrl);
             const data = await response.json();
-            this.publicKey = data.public_key || data.publicKey;
+            this.publicKey = data.public_key_b64 || data.public_key || data.publicKey;
         } catch (error) {
             throw new TrustChainError(`Failed to fetch public key: ${error.message}`);
         }
     }
 
-    /**
-     * Import public key for crypto operations.
-     * @private
-     */
-    async _importPublicKey() {
-        const keyBytes = this._base64ToArrayBuffer(this.publicKey);
-
-        if (this._isNodeJS) {
-            // Node.js: Use crypto module
-            const crypto = require('crypto');
-            this._cryptoKey = crypto.createPublicKey({
-                key: Buffer.concat([
-                    // Ed25519 public key prefix for PKCS#8
-                    Buffer.from('302a300506032b6570032100', 'hex'),
-                    Buffer.from(keyBytes)
-                ]),
-                format: 'der',
-                type: 'spki'
-            });
-        } else {
-            // Browser: Use Web Crypto API
-            // Note: Ed25519 support in Web Crypto is limited, use SubtleCrypto if available
-            try {
-                this._cryptoKey = await crypto.subtle.importKey(
-                    'raw',
-                    keyBytes,
-                    { name: 'Ed25519' },
-                    false,
-                    ['verify']
-                );
-            } catch (error) {
-                // Fallback: Ed25519 not supported, store raw key for later
-                console.warn('Ed25519 not natively supported, using fallback');
-                this._cryptoKey = { raw: keyBytes, fallback: true };
-            }
-        }
-    }
-
-    /**
-     * Verify signature in Node.js.
-     * @private
-     */
-    _verifyNodeJS(dataBytes, signatureBytes) {
-        const crypto = require('crypto');
-        return crypto.verify(
-            null, // Ed25519 doesn't use digest algorithm
-            Buffer.from(dataBytes),
-            this._cryptoKey,
-            Buffer.from(signatureBytes)
-        );
-    }
-
-    /**
-     * Verify signature in browser using Web Crypto.
-     * @private
-     */
-    async _verifyBrowser(dataBytes, signatureBytes) {
-        if (this._cryptoKey.fallback) {
-            // Ed25519 not supported natively - would need external library
-            console.warn('Ed25519 verification requires native support or external library');
-            return false;
-        }
-
-        return await crypto.subtle.verify(
-            { name: 'Ed25519' },
-            this._cryptoKey,
-            signatureBytes,
-            dataBytes
-        );
-    }
-
-    /**
-     * Convert base64 string to ArrayBuffer.
-     * @private
-     */
-    _base64ToArrayBuffer(base64) {
-        if (this._isNodeJS) {
-            return Buffer.from(base64, 'base64');
-        } else {
-            const binaryString = atob(base64);
-            const bytes = new Uint8Array(binaryString.length);
-            for (let i = 0; i < binaryString.length; i++) {
-                bytes[i] = binaryString.charCodeAt(i);
-            }
-            return bytes.buffer;
-        }
-    }
-
-    /**
-     * Canonical JSON stringify with sorted keys (matches Python).
-     * @private
-     */
+    // Synchronous legacy API. Receipt verification uses the envelope in receipt.mjs.
     _canonicalStringify(obj) {
         // Match Python json.dumps(sort_keys=True, separators=(",",":"),
         // ensure_ascii=True): recursively sort object keys, compact separators,

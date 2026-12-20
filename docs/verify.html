@@ -240,7 +240,7 @@ function canonicalize(x) {
 }
 
 /**
- * Rebuild the exact byte-sequence covered by the Ed25519 signature.
+ * Rebuild the exact byte-sequence covered by the signature.
  * Mirrors trustchain.v2.signer._build_canonical_data.
  */
 function buildCanonicalEnvelope(env, includeSignatureId = true) {
@@ -266,6 +266,54 @@ function buildCanonicalEnvelope(env, includeSignatureId = true) {
   return new TextEncoder().encode(ascii);
 }
 
+// Protocol shared with trustchain.signatures. Dispatch from the trusted key,
+// require the signed alg for every PQ profile and check both hybrid components.
+function keyProfile(pk) {
+  const name = {32: 'ed25519', 1952: 'ml-dsa-65', 1984: 'ed25519+ml-dsa-65'}[pk.length];
+  if (!name) throw new Error('Unsupported signing key length');
+  return name;
+}
+
+async function verifyProfile(subtle, pk, sig, message) {
+  const profile = keyProfile(pk);
+  async function check(name, keyBytes, signature, data) {
+    const format = name === 'Ed25519' ? 'raw' : 'raw-public';
+    const key = await subtle.importKey(format, keyBytes, { name }, false, ['verify']);
+    return subtle.verify(name, key, signature, data);
+  }
+  if (profile === 'ed25519') return sig.length === 64 && check('Ed25519', pk, sig, message);
+  if (profile === 'ml-dsa-65') return sig.length === 3309 && check('ML-DSA-65', pk, sig, message);
+  if (sig.length !== 3373) return false;
+  const domain = new TextEncoder().encode('TrustChain-Hybrid-Ed25519-ML-DSA-65-v1\0');
+  const bound = new Uint8Array(domain.length + pk.length + message.length);
+  bound.set(domain);
+  bound.set(pk, domain.length);
+  bound.set(message, domain.length + pk.length);
+  return await check('Ed25519', pk.slice(0, 32), sig.slice(0, 64), bound)
+    && await check('ML-DSA-65', pk.slice(32), sig.slice(64), bound);
+}
+
+async function verifyEnvelope(subtle, pk, sig, envelope, declared, exact) {
+  const name = keyProfile(pk);
+  if (typeof declared !== 'string' || name !== declared.toLowerCase()) return false;
+  const legacy = name === 'ed25519' && envelope.alg == null;
+  if (!legacy && (envelope.alg !== name || typeof envelope.signature_id !== 'string' || !envelope.signature_id)) return false;
+  for (const includeId of legacy ? [true, false] : [true]) {
+    let msg = buildCanonicalEnvelope(envelope, includeId);
+    if (exact != null) {
+      // Preserve signed Python float spellings and bind every displayed field.
+      const decode = bytes => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      const raw = b64decode(exact);
+      const expected = decode(msg);
+      if (Object.keys(envelope).some(k => k !== 'signature' && !Object.hasOwn(expected, k))) continue;
+      if (canonicalize(decode(raw)) !== canonicalize(expected)) continue;
+      msg = raw;
+    }
+    if (await verifyProfile(subtle, pk, sig, msg)) return true;
+  }
+  return false;
+}
+
 // ------------------------------------------------------------------ verification
 
 async function verifyReceipt(receipt) {
@@ -288,18 +336,9 @@ async function verifyReceipt(receipt) {
   try {
     const pkBytes = b64decode(pk);
     const sigBytes = b64decode(receipt.envelope.signature || '');
-    const key = await crypto.subtle.importKey(
-      'raw', pkBytes, { name: 'Ed25519' }, true, ['verify']
-    );
-    // Current signers cover signature_id; legacy receipts omit it.
-    for (const includeSid of [true, false]) {
-      const msg = buildCanonicalEnvelope(receipt.envelope, includeSid);
-      if (await crypto.subtle.verify('Ed25519', key, sigBytes, msg)) {
-        signatureOk = true;
-        break;
-      }
-    }
-    if (!signatureOk) errs.push('Ed25519 signature does not match the envelope');
+    signatureOk = await verifyEnvelope(crypto.subtle, pkBytes, sigBytes, receipt.envelope,
+      receipt.key.algorithm === undefined ? 'ed25519' : receipt.key.algorithm, receipt.signed_payload_base64);
+    if (!signatureOk) errs.push('Signature or signing profile does not match the envelope');
   } catch (e) {
     errs.push('WebCrypto error: ' + (e && e.message ? e.message : String(e)));
   }

@@ -3,7 +3,7 @@
  *
  * Файл даёт минимальный, zero-dependency API, совместимый и с Node (≥18,
  * webcrypto), и с современными браузерами.  Криптография — исключительно
- * `crypto.subtle` (Ed25519).  Канонизация JSON — побайтовая копия Python
+ * `crypto.subtle` (Ed25519, ML-DSA-65).  Канонизация JSON — побайтовая копия Python
  * ``trustchain.v2.signer._build_canonical_data`` + ``json.dumps(sort_keys=True,
  * separators=(",", ":"))``.  Любое расхождение = ломаные квитанции.
  *
@@ -34,7 +34,7 @@ function _subtle() {
   if (!c || !c.subtle) {
     throw new Error(
       'WebCrypto (crypto.subtle) not available. TrustChain receipt ' +
-      'verification requires Node ≥ 19 or a browser with Ed25519 support.'
+      'verification requires Node ≥ 19 or a browser with support for the selected signature profile.'
     );
   }
   return c.subtle;
@@ -70,7 +70,7 @@ export function canonicalize(x) {
 }
 
 /**
- * Rebuild the byte-sequence covered by the Ed25519 signature, mirroring
+ * Rebuild the byte-sequence covered by the signature, mirroring
  * ``trustchain.v2.signer._build_canonical_data``.
  *
  * Do not reorder fields / change nullability semantics here without
@@ -100,7 +100,59 @@ export function buildCanonicalEnvelope(env, includeSignatureId = true) {
   if (env.metadata    !== undefined && env.metadata    !== null) obj.metadata    = env.metadata;
   if (env.certificate !== undefined && env.certificate !== null) obj.certificate = env.certificate;
   if (env.tsa_proof   !== undefined && env.tsa_proof   !== null) obj.tsa_proof   = env.tsa_proof;
-  return new TextEncoder().encode(canonicalize(obj));
+  for (const field of ['signer_role', 'custody', 'input_hash', 'alg']) {
+    if (env[field] != null) obj[field] = env[field];
+  }
+  const ascii = canonicalize(obj).replace(/[\u007f-\uffff]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+  return new TextEncoder().encode(ascii);
+}
+
+// Protocol shared with trustchain.signatures. Dispatch from the trusted key,
+// require the signed alg for every PQ profile and check both hybrid components.
+function keyProfile(pk) {
+  const name = {32: 'ed25519', 1952: 'ml-dsa-65', 1984: 'ed25519+ml-dsa-65'}[pk.length];
+  if (!name) throw new Error('Unsupported signing key length');
+  return name;
+}
+
+async function verifyProfile(subtle, pk, sig, message) {
+  const profile = keyProfile(pk);
+  async function check(name, keyBytes, signature, data) {
+    const format = name === 'Ed25519' ? 'raw' : 'raw-public';
+    const key = await subtle.importKey(format, keyBytes, { name }, false, ['verify']);
+    return subtle.verify(name, key, signature, data);
+  }
+  if (profile === 'ed25519') return sig.length === 64 && check('Ed25519', pk, sig, message);
+  if (profile === 'ml-dsa-65') return sig.length === 3309 && check('ML-DSA-65', pk, sig, message);
+  if (sig.length !== 3373) return false;
+  const domain = new TextEncoder().encode('TrustChain-Hybrid-Ed25519-ML-DSA-65-v1\0');
+  const bound = new Uint8Array(domain.length + pk.length + message.length);
+  bound.set(domain);
+  bound.set(pk, domain.length);
+  bound.set(message, domain.length + pk.length);
+  return await check('Ed25519', pk.slice(0, 32), sig.slice(0, 64), bound)
+    && await check('ML-DSA-65', pk.slice(32), sig.slice(64), bound);
+}
+
+async function verifyEnvelope(subtle, pk, sig, envelope, declared, exact) {
+  const name = keyProfile(pk);
+  if (typeof declared !== 'string' || name !== declared.toLowerCase()) return false;
+  const legacy = name === 'ed25519' && envelope.alg == null;
+  if (!legacy && (envelope.alg !== name || typeof envelope.signature_id !== 'string' || !envelope.signature_id)) return false;
+  for (const includeId of legacy ? [true, false] : [true]) {
+    let msg = buildCanonicalEnvelope(envelope, includeId);
+    if (exact != null) {
+      // Preserve signed Python float spellings and bind every displayed field.
+      const decode = bytes => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      const raw = _b64decode(exact);
+      const expected = decode(msg);
+      if (Object.keys(envelope).some(k => k !== 'signature' && !Object.hasOwn(expected, k))) continue;
+      if (canonicalize(decode(raw)) !== canonicalize(expected)) continue;
+      msg = raw;
+    }
+    if (await verifyProfile(subtle, pk, sig, msg)) return true;
+  }
+  return false;
 }
 
 /**
@@ -148,16 +200,10 @@ export async function verifyReceipt(receipt, opts = {}) {
 
   let signatureOk = false;
   try {
-    const key = await _subtle().importKey(
-      'raw', _b64decode(pk), { name: 'Ed25519' }, true, ['verify']
-    );
-    const sig = _b64decode((receipt.envelope && receipt.envelope.signature) || '');
-    // Modern signatures cover signature_id; legacy omit it — try both vintages.
-    for (const includeSid of [true, false]) {
-      const msg = buildCanonicalEnvelope(receipt.envelope || {}, includeSid);
-      if (await _subtle().verify('Ed25519', key, sig, msg)) { signatureOk = true; break; }
-    }
-    if (!signatureOk) errors.push('Ed25519 signature does not match the envelope');
+    const sig = _b64decode(receipt.envelope?.signature || '');
+    signatureOk = await verifyEnvelope(_subtle(), _b64decode(pk), sig, receipt.envelope || {},
+      receipt.key.algorithm === undefined ? 'ed25519' : receipt.key.algorithm, receipt.signed_payload_base64);
+    if (!signatureOk) errors.push('Signature or signing profile does not match the envelope');
   } catch (e) {
     errors.push('crypto error: ' + (e && e.message ? e.message : String(e)));
   }
@@ -276,7 +322,7 @@ export function buildReceipt(envelope, publicKeyB64, opts = {}) {
     issued_at: now,
     envelope: env,
     key: {
-      algorithm: opts.algorithm || 'ed25519',
+      algorithm: opts.algorithm ?? keyProfile(_b64decode(publicKeyB64)),
       key_id: opts.keyId ?? null,
       public_key_b64: publicKeyB64,
     },

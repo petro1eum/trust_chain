@@ -85,7 +85,7 @@ class TrustChainConfig:
     )
 
     # X.509 PKI for AI Agents.
-    # OSS default: disabled — the core operates with bare Ed25519 public keys.
+    # OSS default: disabled — the core operates with bare signing public keys.
     # The internal CA hierarchy (Root/Intermediate + leaf issuance) is a
     # TrustChain Platform (Enterprise) capability; OSS users who run their own
     # CA can still opt in by setting enable_pki=True.
@@ -94,12 +94,16 @@ class TrustChainConfig:
     pki_validity_hours: int = 1  # Short-lived agent cert validity
     pki_organization: str = "TrustChain"  # X.509 Organization name
 
+    pki_ca_algorithm: str = "ed25519"
+
     def __post_init__(self) -> None:
         """Validate configuration."""
-        if self.algorithm != "ed25519":
-            raise ValueError(
-                "TrustChain v2 supports only algorithm='ed25519' (RSA/ECDSA removed from v2 surface).",
-            )
+        from trustchain.signatures import algorithm
+
+        self.algorithm = algorithm(self.algorithm)
+        self.pki_ca_algorithm = algorithm(self.pki_ca_algorithm)
+        if self.pki_ca_algorithm not in ("ed25519", "ml-dsa-65"):
+            raise ValueError("CA keys must be Ed25519 or ML-DSA-65")
 
         if self.cache_ttl <= 0:
             raise ValueError("cache_ttl must be positive")

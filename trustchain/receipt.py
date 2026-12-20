@@ -57,7 +57,7 @@ from typing import Any
 from trustchain.v2.signer import SignedResponse, _build_canonical_data, _canonical_bytes
 
 try:
-    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from trustchain import signatures as suites
 
     _HAS_CRYPTOGRAPHY = True
 except ImportError:  # pragma: no cover — real deployments always have it.
@@ -137,6 +137,7 @@ class Receipt:
     witnesses: list[dict[str, Any]] | None = None
     summary: dict[str, Any] | None = None
     version: int = RECEIPT_VERSION
+    signed_payload_base64: str | None = None
 
     # ---------------- Serialization ---------------- #
 
@@ -149,6 +150,8 @@ class Receipt:
             "key": self.key,
             "summary": self.summary or _derive_summary(self.envelope),
         }
+        if self.signed_payload_base64 is not None:
+            out["signed_payload_base64"] = self.signed_payload_base64
         if self.identity is not None:
             out["identity"] = self.identity
         if self.witnesses is not None:
@@ -255,7 +258,19 @@ class Receipt:
             # Still run the signature check; caller may want the detail.
 
         # ---- 3. Signature ---- #
-        signature_ok = _verify_envelope_signature(self.envelope, pk_b64, errors)
+        signature_ok = _verify_envelope_signature(
+            self.envelope, pk_b64, errors, self.key.get("algorithm", "ed25519")
+        )
+
+        # An optional copy preserves Python float spelling in other runtimes.
+        # It never replaces verification of the signed envelope itself here.
+        if self.signed_payload_base64 is not None:
+            try:
+                raw = base64.b64decode(self.signed_payload_base64, validate=True)
+                if raw != _canonical_envelope_bytes(self.envelope):
+                    errors.append("signed_payload_base64 does not match the envelope")
+            except (TypeError, ValueError, RuntimeError):
+                errors.append("invalid signed_payload_base64")
 
         # ---- 3b. No unsigned envelope fields ---- #
         # _canonical_envelope_bytes covers only the known signed keys, so any extra
@@ -406,6 +421,7 @@ class Receipt:
             witnesses=data.get("witnesses"),
             summary=data.get("summary"),
             version=version,
+            signed_payload_base64=data.get("signed_payload_base64"),
         )
 
 
@@ -419,7 +435,7 @@ def build_receipt(
     public_key_b64: str,
     *,
     key_id: str | None = None,
-    algorithm: str = "ed25519",
+    algorithm: str | None = None,
     identity: dict[str, Any] | None = None,
     witnesses: list[dict[str, Any]] | None = None,
 ) -> Receipt:
@@ -429,17 +445,20 @@ def build_receipt(
     ``.to_dict()`` representation — both flow through the same canonical
     serialization on verify, so they are interchangeable on the wire.
 
-    ``public_key_b64`` is the raw Ed25519 public key, base64-encoded. This
+    ``public_key_b64`` is the raw profile public key, base64-encoded. This
     is what ``Signer.get_public_key()`` already returns.
     """
     envelope = (
         response.to_dict() if isinstance(response, SignedResponse) else dict(response)
     )
 
+    name = suites.public_algorithm(base64.b64decode(public_key_b64, validate=True))
+    if algorithm is not None and suites.algorithm(algorithm) != name:
+        raise ValueError("Receipt algorithm does not match public key")
     receipt = Receipt(
         envelope=envelope,
         key={
-            "algorithm": algorithm,
+            "algorithm": algorithm or name,
             "key_id": key_id,
             "public_key_b64": public_key_b64,
         },
@@ -447,6 +466,11 @@ def build_receipt(
         identity=identity,
         witnesses=witnesses,
         summary=_derive_summary(envelope),
+        signed_payload_base64=(
+            base64.b64encode(_canonical_envelope_bytes(envelope)).decode("ascii")
+            if name != suites.ED
+            else None
+        ),
     )
     return receipt
 
@@ -498,7 +522,7 @@ _SIGNED_ENVELOPE_KEYS = frozenset(
 def _canonical_envelope_bytes(
     envelope: dict[str, Any], *, include_signature_id: bool = True
 ) -> bytes:
-    """Rebuild the exact byte sequence covered by the Ed25519 signature.
+    """Rebuild the exact byte sequence covered by the signature.
 
     Mirrors :func:`trustchain.v2.signer._build_canonical_data` + the
     canonical JSON dump with ``sort_keys=True, separators=(",", ":")``.
@@ -531,21 +555,27 @@ def _verify_envelope_signature(
     envelope: dict[str, Any],
     public_key_b64: str,
     errors: list[str],
+    algorithm: str = "ed25519",
 ) -> bool:
     if not _HAS_CRYPTOGRAPHY:
-        errors.append("cryptography package not available — cannot verify Ed25519")
+        errors.append("cryptography package not available — cannot verify signatures")
         return False
     try:
-        public_bytes = base64.b64decode(public_key_b64)
-        pk = ed25519.Ed25519PublicKey.from_public_bytes(public_bytes)
-        sig_bytes = base64.b64decode(envelope.get("signature", ""))
+        public_bytes = base64.b64decode(public_key_b64, validate=True)
+        pk = suites.public_key(public_bytes, expected=suites.algorithm(algorithm))
+        versions = suites.signature_versions(
+            suites.public_algorithm(public_bytes),
+            envelope.get("alg"),
+            envelope.get("signature_id"),
+        )
+        sig_bytes = base64.b64decode(envelope.get("signature", ""), validate=True)
     except Exception as exc:
         errors.append(f"signature verification failed: {exc}")
         return False
     # Mirror trustchain.v2.verifier: try the canonical WITH signature_id (modern)
     # first, then WITHOUT (legacy) — receipts must verify signatures of either era.
     last_exc: Exception | None = None
-    for include_sid in (True, False):
+    for include_sid in versions:
         try:
             pk.verify(
                 sig_bytes,

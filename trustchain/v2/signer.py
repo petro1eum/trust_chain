@@ -2,18 +2,34 @@
 
 import base64
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 try:
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.exceptions import InvalidSignature
+
+    from trustchain import signatures as suites
 
     HAS_CRYPTOGRAPHY = True
 except ImportError:
     HAS_CRYPTOGRAPHY = False
+
+
+SIGNED_EXTENSIONS = (
+    "signer_role",
+    "custody",
+    "input_hash",
+    "alg",
+    "canon",
+    "tsa_proof",
+)
+
+
+def signed_extensions(fields: Optional[dict]) -> dict:
+    return {key: fields[key] for key in SIGNED_EXTENSIONS if fields and key in fields}
 
 
 @dataclass(frozen=True)
@@ -50,6 +66,13 @@ class SignedResponse:
         """Check if response is verified (cached)."""
         return self._verified is True
 
+    def extensions(self) -> dict:
+        return {
+            key: getattr(self, key)
+            for key in SIGNED_EXTENSIONS
+            if getattr(self, key) is not None
+        }
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
         result = {
@@ -67,18 +90,7 @@ class SignedResponse:
             result["metadata"] = self.metadata
         if self.certificate is not None:
             result["certificate"] = self.certificate
-        if self.tsa_proof is not None:
-            result["tsa_proof"] = self.tsa_proof
-        if self.signer_role is not None:
-            result["signer_role"] = self.signer_role
-        if self.custody is not None:
-            result["custody"] = self.custody
-        if self.input_hash is not None:
-            result["input_hash"] = self.input_hash
-        if self.alg is not None:
-            result["alg"] = self.alg
-        if self.canon is not None:
-            result["canon"] = self.canon
+        result.update(self.extensions())
         return result
 
 
@@ -199,7 +211,7 @@ def canonical_input_hash(request: Any) -> str:
 
 
 def verify_with_public_key(response: SignedResponse, public_key_b64: str) -> bool:
-    """Verify a SignedResponse's Ed25519 signature against a SPECIFIC public key.
+    """Verify a SignedResponse's signature against a SPECIFIC public key.
 
     Handles the ``canon`` scheme and the signature_id vintages. Used for
     cross-key verification — e.g. a tool-signed result checked against the tool's
@@ -208,53 +220,86 @@ def verify_with_public_key(response: SignedResponse, public_key_b64: str) -> boo
     if not HAS_CRYPTOGRAPHY:
         return False
     try:
-        pub = ed25519.Ed25519PublicKey.from_public_bytes(
-            base64.b64decode(public_key_b64)
-        )
-        signature_bytes = base64.b64decode(response.signature)
+        pub = suites.public_key(base64.b64decode(public_key_b64, validate=True))
+        _verify_response(pub, response)
+        return True
     except Exception:
         return False
-    for include_sid in (True, False):
+
+
+def _verify_response(pub: Any, response: SignedResponse) -> None:
+    name = suites.public_algorithm(pub.public_bytes_raw())
+    versions = suites.signature_versions(name, response.alg, response.signature_id)
+    signature = base64.b64decode(response.signature, validate=True)
+    for include_sid in versions:
         try:
-            json_data = _canonical_json_from_response(
+            data = _canonical_json_from_response(
                 response, include_signature_id=include_sid
             )
-            pub.verify(signature_bytes, json_data.encode("utf-8"))
-            return True
-        except Exception:
-            continue
-    return False
+            pub.verify(signature, data.encode("utf-8"))
+            return
+        except InvalidSignature:
+            if include_sid == versions[-1]:
+                raise
 
 
 class Signer:
-    """Simple signer for Ed25519 signatures."""
+    """Signer bound to a single key profile."""
 
     def __init__(self, algorithm: str = "ed25519"):
-        self.algorithm = algorithm
+        self.algorithm = suites.algorithm(algorithm)
         self.key_id = str(uuid.uuid4())
-        # Hard-KMS provider (HSM / cloud KMS); set only by from_provider().
-        # When present the private seed is NOT in-process and signing is
-        # delegated to provider.sign(). See trustchain.kms.KeyProvider.
         self._provider = None
+        self._private_key = suites.generate(self.algorithm)
+        self._public_key = self._private_key.public_key()
 
-        if algorithm == "ed25519":
-            if not HAS_CRYPTOGRAPHY:
-                raise RuntimeError(
-                    "TrustChain requires the 'cryptography' package for Ed25519 signing."
+    @classmethod
+    def from_config(cls, config: Any) -> "Signer":
+        """Resolve provider, encoded environment, file or ephemeral key, in order."""
+        name = suites.algorithm(config.algorithm)
+        provider = config.key_provider
+        if provider is not None:
+            from trustchain.kms import KeyProviderError
+
+            try:
+                seed = provider.get_seed()
+            except KeyProviderError:
+                signer = cls.from_provider(provider)
+            else:
+                signer = cls.from_keys(
+                    {
+                        "type": name,
+                        "algorithm": name,
+                        "key_id": provider.get_key_id(),
+                        "private_key": base64.b64encode(seed).decode("ascii"),
+                    }
                 )
-            self._private_key = ed25519.Ed25519PrivateKey.generate()
-            self._public_key = self._private_key.public_key()
+                if signer._public_key.public_bytes_raw() != provider.get_public_key():
+                    raise ValueError(
+                        "Provider key does not match configured algorithm or seed"
+                    )
+        elif config.key_env_var and config.key_env_var in os.environ:
+            raw = base64.b64decode(os.environ[config.key_env_var], validate=True)
+            signer = cls.from_keys(json.loads(raw))
+        elif config.key_file and os.path.exists(config.key_file):
+            with open(config.key_file, encoding="utf-8") as stream:
+                signer = cls.from_keys(json.load(stream))
         else:
-            raise ValueError(f"Unsupported algorithm: {algorithm}")
+            return cls(name)
+        if signer.algorithm != name:
+            raise ValueError("Configured algorithm does not match stored signing key")
+        return signer
 
     def _raw_sign(self, payload: bytes) -> bytes:
-        """Produce the raw Ed25519 signature over ``payload``.
+        """Produce the raw signature over ``payload``.
 
         Delegates to the hard-KMS provider when one is wired (the seed never
         enters this process); otherwise signs with the in-process private key.
         """
         if self._provider is not None:
-            return self._provider.sign(payload)
+            signature = self._provider.sign(payload)
+            self._public_key.verify(signature, payload)
+            return signature
         return self._private_key.sign(payload)
 
     def _custody_descriptor(self) -> Dict[str, Any]:
@@ -297,6 +342,10 @@ class Signer:
         ``bind_custody`` which stamps a TRUTHFUL, signer-derived custody
         descriptor (software vs hard-KMS) that a caller cannot forge.
         """
+        if alg is not None and alg != self.algorithm:
+            raise ValueError("alg must match the signing key")
+        if self.algorithm != suites.ED:
+            alg = self.algorithm
         timestamp = time.time()
         resolved_nonce = nonce or str(uuid.uuid4())
         signature_id = str(uuid.uuid4())
@@ -354,27 +403,13 @@ class Signer:
     def verify(self, response: SignedResponse) -> bool:
         """Verify a signed response (v3.2+ binds signature_id; legacy without)."""
         try:
-            signature_bytes = base64.b64decode(response.signature)
+            _verify_response(self._public_key, response)
+            return True
         except Exception:
             return False
-        for include_sid in (True, False):
-            try:
-                json_data = _canonical_json_from_response(
-                    response, include_signature_id=include_sid
-                )
-                self._public_key.verify(signature_bytes, json_data.encode("utf-8"))
-                return True
-            except Exception:
-                continue
-        return False
 
     def get_public_key(self) -> str:
-        """Get the public key in base64 format."""
-        public_bytes = self._public_key.public_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PublicFormat.Raw,
-        )
-        return base64.b64encode(public_bytes).decode("ascii")
+        return base64.b64encode(self._public_key.public_bytes_raw()).decode("ascii")
 
     def get_key_id(self) -> str:
         """Get the key identifier."""
@@ -391,14 +426,9 @@ class Signer:
                 "Cannot export keys from a hard-KMS signer — the private seed "
                 "never leaves the provider (HSM/KMS). Use sign()/verify()."
             )
-        # Export private key in raw format
-        private_bytes = self._private_key.private_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PrivateFormat.Raw,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
+        private_bytes = self._private_key.private_bytes_raw()
         return {
-            "type": "ed25519",
+            "type": self.algorithm,
             "key_id": self.key_id,
             "private_key": base64.b64encode(private_bytes).decode("ascii"),
             "algorithm": self.algorithm,
@@ -414,26 +444,21 @@ class Signer:
         Returns:
             Signer instance with restored keys
         """
-        signer = cls.__new__(cls)
-        signer.algorithm = key_data.get("algorithm", "ed25519")
-        signer.key_id = key_data["key_id"]
-        signer._provider = None
-
         if key_data["type"] == "fallback":
             raise ValueError(
                 "Legacy fallback keys are no longer supported for security reasons."
             )
-        elif key_data["type"] == "ed25519":
-            if not HAS_CRYPTOGRAPHY:
-                raise ValueError("cryptography library required for Ed25519")
-            private_bytes = base64.b64decode(key_data["private_key"])
-            signer._private_key = ed25519.Ed25519PrivateKey.from_private_bytes(
-                private_bytes
-            )
-            signer._public_key = signer._private_key.public_key()
-        else:
-            raise ValueError(f"Unknown key type: {key_data['type']}")
-
+        name = suites.algorithm(key_data.get("algorithm", suites.ED))
+        if key_data["type"] != name:
+            raise ValueError("Stored key type and algorithm disagree")
+        signer = cls.__new__(cls)
+        signer.algorithm = name
+        signer.key_id = key_data["key_id"]
+        signer._provider = None
+        signer._private_key = suites.from_seed(
+            name, base64.b64decode(key_data["private_key"], validate=True)
+        )
+        signer._public_key = signer._private_key.public_key()
         return signer
 
     @classmethod
@@ -448,16 +473,11 @@ class Signer:
         ``provider`` must satisfy ``trustchain.kms.KeyProvider`` (at least
         ``get_public_key`` / ``get_key_id`` / ``sign``).
         """
-        if not HAS_CRYPTOGRAPHY:
-            raise RuntimeError(
-                "TrustChain requires the 'cryptography' package for Ed25519 signing."
-            )
+        raw = provider.get_public_key()
         signer = cls.__new__(cls)
-        signer.algorithm = "ed25519"
+        signer.algorithm = suites.public_algorithm(raw)
         signer.key_id = provider.get_key_id()
         signer._provider = provider
         signer._private_key = None
-        signer._public_key = ed25519.Ed25519PublicKey.from_public_bytes(
-            provider.get_public_key()
-        )
+        signer._public_key = suites.public_key(raw)
         return signer

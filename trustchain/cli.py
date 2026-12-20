@@ -344,7 +344,7 @@ def chain_verify_cmd(
         "--pubkey",
         "-k",
         help=(
-            "Base64 Ed25519 signer public key (or path to a JSON key file with "
+            "Base64 signer public key (or path to a JSON key file with "
             "a public_key/public_key_b64 field). When provided, every operation's "
             "signature is cryptographically re-verified. Without it, only chain "
             "link/structure integrity is checked."
@@ -357,7 +357,7 @@ def chain_verify_cmd(
     earlier operation in the chain/DAG (link/structure integrity).
 
     When --pubkey is provided, additionally re-verifies every operation's
-    Ed25519 signature by reconstructing the canonical signed payload from the
+    signature by reconstructing the canonical signed payload from the
     stored record. Without a public key the chain store has no key material,
     so signatures are NOT cryptographically re-verified.
     """
@@ -366,7 +366,7 @@ def chain_verify_cmd(
     pk_b64: Optional[str] = None
     if pubkey:
         pk_path = Path(pubkey).expanduser()
-        if pk_path.exists():
+        if len(pubkey.encode()) <= 255 and pk_path.exists():
             try:
                 key_data = json.loads(pk_path.read_text())
                 pk_b64 = key_data.get("public_key") or key_data.get("public_key_b64")
@@ -660,15 +660,19 @@ def export_key(
         tc export-key --format=pem --output=public.pem
     """
     try:
-        tc = TrustChain()
-        public_key = tc.export_public_key()
-        key_id = tc.get_key_id()
+        from trustchain.v2.signer import Signer
+
+        signer = (
+            Signer.from_keys(json.loads(key_file.read_text())) if key_file else Signer()
+        )
+        public_key = signer.get_public_key()
+        key_id = signer.get_key_id()
 
         if format == "json":
             data = {
                 "public_key": public_key,
                 "key_id": key_id,
-                "algorithm": "ed25519",
+                "algorithm": signer.algorithm,
                 "version": __version__,
             }
             result = json.dumps(data, indent=2) if pretty else json.dumps(data)
@@ -680,9 +684,18 @@ def export_key(
             key_bytes = base64.b64decode(public_key)
             result = key_bytes.hex()
         elif format == "pem":
-            result = (
-                f"-----BEGIN PUBLIC KEY-----\n{public_key}\n-----END PUBLIC KEY-----\n"
-            )
+            from cryptography.hazmat.primitives import serialization
+
+            from trustchain import signatures as suites
+
+            if signer.algorithm == suites.HYBRID:
+                raise ValueError(
+                    "Use JSON or raw base64 for the two-key hybrid profile"
+                )
+            result = signer._public_key.public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            ).decode("ascii")
         else:
             console.print(f"[red]Unknown format: {format}[/red]")
             raise typer.Exit(1)
@@ -691,7 +704,7 @@ def export_key(
             output.write_text(result)
             console.print(f"[green]Key exported to {output}[/green]")
         else:
-            console.print(result)
+            typer.echo(result)
 
     except Exception as e:
         console.print(f"[red]Error: {e}[/red]")
@@ -1450,7 +1463,7 @@ def receipt_verify(
     pin_key: Optional[str] = typer.Option(
         None,
         "--pin",
-        help="Require exact match against this base64 Ed25519 public key",
+        help="Require exact match against this base64 public key",
     ),
     max_age: Optional[float] = typer.Option(
         None,

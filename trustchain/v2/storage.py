@@ -257,6 +257,11 @@ class FileStorage(Storage):
     @staticmethod
     def _safe_key(key: str) -> str:
         """Sanitize key for use as filename."""
+        # A base64 ML-DSA signature is larger than a filesystem component.
+        if len(key.encode("utf-8")) > 240:
+            import hashlib
+
+            return "sha256-" + hashlib.sha256(key.encode("utf-8")).hexdigest()
         # Replace unsafe chars but keep readability
         return key.replace("/", "_").replace("\\", "_").replace("..", "_")
 

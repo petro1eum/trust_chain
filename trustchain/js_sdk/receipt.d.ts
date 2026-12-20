@@ -23,6 +23,11 @@ export interface ReceiptEnvelope {
     parent_signature?: string | null;
     /** Declared profiles require the Python verifier; JS rejects them explicitly. */
     canon?: string | null;
+    alg?: 'ed25519' | 'ed25519+ml-dsa-65' | 'ml-dsa-65' | null;
+    parent_signatures?: string[] | null;
+    signer_role?: string | null;
+    custody?: Record<string, unknown> | null;
+    input_hash?: string | null;
     metadata?: Record<string, unknown> | null;
     certificate?: Record<string, unknown> | null;
     tsa_proof?: Record<string, unknown> | null;
@@ -39,6 +44,7 @@ export interface Receipt {
     version: 1;
     issued_at: string;
     envelope: ReceiptEnvelope;
+    signed_payload_base64?: string;
     key: {
         algorithm: string;
         key_id: string | null;

@@ -1,4 +1,6 @@
-# TrustChain v3.3.0
+# TrustChain v3.4.0rc1
+
+This release candidate adds [optional ML-DSA-65 and hybrid signatures](docs/SIGNATURE-PROFILES.md). Ed25519 remains the default. The installation examples below use the stable 3.3.0 release.
 
 **Sign a tool result in Python. Verify it later, even on a different machine.** TrustChain packages the signed response and its public key in a portable `.tcreceipt` file. The recipient can check the signature against a key they trust without calling the original tool.
 
